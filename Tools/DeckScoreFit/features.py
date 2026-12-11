@@ -9,6 +9,7 @@ that copy's card data, so the fit uses the same features as the app.
 
 import argparse
 import gzip
+import inspect
 import json
 import os
 import shutil
@@ -58,6 +59,15 @@ class App:
             self.full_names.setdefault(name.split(" // ")[0], name)
         self.unmatched = Counter()
 
+    def deck_features(self, deck, colors, splash_colors):
+        """The app's deck_features(), told which colors are a splash if that
+        copy of the app takes them (older copies don't)."""
+        params = inspect.signature(self.scorer.deck_features).parameters
+        kwargs = {"splash_colors": splash_colors} if "splash_colors" in params else {}
+        return self.scorer.deck_features(
+            deck, colors, POOL_SIZE, self.metrics, **kwargs
+        )
+
     def deck(self, cards):
         """Card dicts with counts for {name: count}, or None if a card is missing."""
         deck = []
@@ -98,8 +108,9 @@ class App:
     def rule_counts(self, deck, main_colors, splash_colors):
         """Deck counts for the pick rules in src/advisor/engine.py.
 
-        removal, heavy, fixing and off_color count cards as _analyze_pool()
-        does. The engine's lane is up to three main colors; here it is the
+        removal, creatures, early (creatures and non-creature removal of mana
+        value 2 or less), heavy, fixing and off_color count cards as
+        _analyze_pool() does. The engine's lane is up to three main colors; here it is the
         deck's registered main colors, or the three with the most pips in a
         deck of 4+. off_color is the engine's off_color_playables: cards with
         colors that is_castable() says the lane can't cast (by the front
@@ -122,6 +133,15 @@ class App:
             lane = sorted(lane, key=lambda col: -pips_of[col])[:3]
         return {
             "removal": sum(c["count"] for c in spells if "removal" in c.get("tags", [])),
+            "creatures": sum(
+                c["count"] for c in spells if "Creature" in c.get("types", [])
+            ),
+            "early": sum(
+                c["count"]
+                for c in spells
+                if self.get_functional_cmc(c) <= 2
+                and ("Creature" in c.get("types", []) or "removal" in c.get("tags", []))
+            ),
             "heavy": sum(
                 c["count"] for c in spells if self.get_functional_cmc(c) >= 5
             ),
@@ -164,7 +184,7 @@ def deck_rows(app, decks):
             skipped["card not in dataset"] += 1
             continue
         colors = list(d["main_colors"] + d["splash_colors"])
-        features = app.scorer.deck_features(deck, colors, POOL_SIZE, app.metrics)
+        features = app.deck_features(deck, colors, list(d["splash_colors"]))
         if features is None:
             skipped["no spells"] += 1
             continue

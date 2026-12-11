@@ -16,6 +16,8 @@ from src.advisor.deck_scorer import (
     TIER_TO_GIHWR,
     BASE_SCORE,
     WEIGHTS,
+    WIN_LOG_ODDS_AT_BASE,
+    WIN_LOG_ODDS_PER_POINT,
     deck_features,
     expected_wins,
 )
@@ -146,24 +148,34 @@ def test_get_card_rating_three_colors_uses_first_two_in_wubrg_order():
     assert get_card_rating(card, ["G", "U", "W"]) == pytest.approx(61.0)
 
 
-def test_holistic_score_uses_wubrg_archetype_key(mock_metrics):
-    """calculate_holistic_score must read the archetype win rate for the
-    deck's pair (here Dimir: data stored under "UB", deck colors ["B", "U"])."""
+def test_holistic_score_uses_overall_rating_not_the_pairs(mock_metrics):
+    """A card's rate in the deck's pair doesn't move the deck score."""
 
-    def build(arch_key):
+    def score(pair_rate):
         spell = make_card("Dimir Spell", count=23, colors=["U", "B"], gihwr=55.0)
+        spell["deck_colors"]["UB"] = {"gihwr": pair_rate}
+        deck = [make_card("Land", count=17, types=["Land"]), spell]
+        return calculate_holistic_score(
+            deck, colors=["B", "U"], pool_size=45, metrics=mock_metrics
+        )[0]
+
+    assert score(65.0) == score(45.0)
+
+
+def test_holistic_score_falls_back_to_the_pair_rating(mock_metrics):
+    """A card with no overall rate is scored at its rate in the deck's pair,
+    read under the WUBRG-ordered key (Dimir is "UB", deck colors ["B", "U"])."""
+
+    def score(arch_key):
+        spell = make_card("Dimir Spell", count=23, colors=["U", "B"], gihwr=0.0)
         spell["deck_colors"][arch_key] = {"gihwr": 65.0}
-        return [make_card("Land", count=17, types=["Land"]), spell]
+        deck = [make_card("Land", count=17, types=["Land"]), spell]
+        return calculate_holistic_score(
+            deck, colors=["B", "U"], pool_size=45, metrics=mock_metrics
+        )[0]
 
-    with_arch, _ = calculate_holistic_score(
-        build("UB"), colors=["B", "U"], pool_size=45, metrics=mock_metrics
-    )
     # A key that does not exist in real datasets must be ignored.
-    without_arch, _ = calculate_holistic_score(
-        build("BU"), colors=["B", "U"], pool_size=45, metrics=mock_metrics
-    )
-
-    assert with_arch > without_arch
+    assert score("UB") > score("BU")
 
 
 def test_identify_top_pairs(mock_metrics):
@@ -183,8 +195,8 @@ def test_identify_top_pairs(mock_metrics):
     assert set(pairs[0]) == {"W", "U"}
 
 
-def test_holistic_score_domain_bonus(mock_metrics):
-    """3+ color decks get the domain bonus with enough fixing, or a penalty without."""
+def test_holistic_score_missing_fixing(mock_metrics):
+    """3+ color decks are penalized for missing fixing, and get no bonus with it."""
 
     # Scenario A: Greedy 4-color soup (No fixing)
     greedy_deck = [
@@ -196,7 +208,6 @@ def test_holistic_score_domain_bonus(mock_metrics):
     _, notes_greedy = calculate_holistic_score(
         greedy_deck, colors=["W", "U", "B", "R"], pool_size=45, metrics=mock_metrics
     )
-    assert "Domain" not in notes_greedy
     # ...and is penalized for each fixing card short of one per extra color.
     assert f"Greedy Mana Strain (-{3 * -WEIGHTS['missing_fixing']:.1f})" in notes_greedy
 
@@ -218,10 +229,7 @@ def test_holistic_score_domain_bonus(mock_metrics):
     _, notes_supported = calculate_holistic_score(
         supported_deck, colors=["W", "U", "B", "R"], pool_size=45, metrics=mock_metrics
     )
-    assert (
-        f"Supported Domain/Soup (+{WEIGHTS['domain_supported']:.1f})" in notes_supported
-    )
-    assert "Greedy" not in notes_supported
+    assert notes_supported == f"Four+ Colors (-{-WEIGHTS['four_colors']:.1f})"
 
 
 def test_holistic_score_incomplete_deck(mock_metrics):
@@ -253,11 +261,63 @@ def test_holistic_score_is_the_weighted_sum_of_deck_features(mock_metrics):
     assert features["card_quality"] == pytest.approx(
         (59.0 * 13 + 55.0 * 10) / 23 / 4.0 - 55.0 / 4.0
     )
-    assert features["two_colors"] == 1.0
+    assert not any(
+        features[k] for k in ("splash", "splash_spells", "three_colors", "four_colors")
+    )
     assert score == pytest.approx(
         BASE_SCORE + sum(WEIGHTS[k] * v for k, v in features.items())
     )
-    assert notes == f"Rock-Solid Mana (+{WEIGHTS['two_colors']:.1f})"
+    assert notes == ""
+
+
+def color_test_deck():
+    return [
+        make_card("Land", count=17, types=["Land"]),
+        make_card("Blue", count=11, colors=["U"]),
+        make_card("Black", count=9, colors=["B"]),
+        make_card("Red", count=2, colors=["R"]),
+        make_card("Rakdos", count=1, colors=["B", "R"]),
+    ]
+
+
+def test_a_splash_is_priced_by_its_spells(mock_metrics):
+    """A splash costs a base plus a weight for each spell that needs it, gold
+    cards included, and both parts share one note."""
+    deck = color_test_deck()
+    features = deck_features(
+        deck, ["U", "B", "R"], 45, mock_metrics, splash_colors=["R"]
+    )
+    assert (features["splash"], features["splash_spells"]) == (1.0, 3)
+    assert features["three_colors"] == features["four_colors"] == 0.0
+
+    score, notes = calculate_holistic_score(
+        deck, ["U", "B", "R"], 45, mock_metrics, splash_colors=["R"]
+    )
+    cost = WEIGHTS["splash"] + 3 * WEIGHTS["splash_spells"]
+    assert notes.startswith(f"Splash (-{-cost:.1f})")
+
+
+def test_main_colors_beyond_two(mock_metrics):
+    """With no splash, three colors are three main colors; a splash on top of
+    three main colors, or four main colors, is priced as four or more."""
+    deck = color_test_deck()
+    three = deck_features(deck, ["U", "B", "R"], 45, mock_metrics)
+    assert three["three_colors"] == 1.0 and not three["splash"]
+    more = deck_features(
+        deck, ["U", "B", "R", "G"], 45, mock_metrics, splash_colors=["G"]
+    )
+    assert more["four_colors"] == 1.0 and not more["three_colors"]
+    assert deck_features(deck, ["U", "B", "R", "G"], 45, mock_metrics)["four_colors"]
+
+
+def test_a_splash_costs_less_than_a_third_main_color(mock_metrics):
+    deck = color_test_deck()
+    splash, _ = calculate_holistic_score(
+        deck, ["U", "B", "R"], 45, mock_metrics, splash_colors=["R"]
+    )
+    three, _ = calculate_holistic_score(deck, ["U", "B", "R"], 45, mock_metrics)
+    two, _ = calculate_holistic_score(deck, ["U", "B"], 45, mock_metrics)
+    assert two > splash > three
 
 
 def test_expected_wins_by_recursion():
@@ -274,11 +334,13 @@ def test_expected_wins_by_recursion():
 
 def test_estimate_record():
     """Expected wins rise with the score, up to each event's cap."""
-    bo1 = [float(estimate_record(s).split()[0]) for s in (50, 75, 90, 200)]
+    # The score at which a deck wins half its games.
+    even = BASE_SCORE - WIN_LOG_ODDS_AT_BASE / WIN_LOG_ODDS_PER_POINT
+    bo1 = [float(estimate_record(s).split()[0]) for s in (50, even, 90, 200)]
     assert bo1 == sorted(bo1) and bo1[-1] == 7.0
-    # A deck of the base score wins about half its games: about 3 wins in Bo1.
+    # A coin-flip deck wins about 3 games in Bo1.
     assert 2.8 <= bo1[1] <= 3.2
-    bo3 = [float(estimate_record(s, is_bo3=True).split()[0]) for s in (50, 75, 200)]
+    bo3 = [float(estimate_record(s, is_bo3=True).split()[0]) for s in (50, even, 200)]
     assert bo3 == sorted(bo3) and bo3[-1] == 3.0
     # Bo3 always plays three matches, so a coin-flip deck averages 1.5 wins.
     assert 1.4 <= bo3[1] <= 1.6

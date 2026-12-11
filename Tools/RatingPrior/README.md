@@ -175,7 +175,7 @@ The tool reads the 17Lands public data (CC BY 4.0)
 `DATA_DIR/17lands_public/{game,draft}_data_public.<SET>.PremierDraft.csv.gz`
 and `DATA_DIR/17lands_public/cards.csv`, which
 `https://www.17lands.com/public_datasets` links as
-`https://17lands-public.s3.amazonaws.com/analysis_data/cards/cards.csv`, and
+`https://data.17landscapes.com/analysis_data/cards/cards.csv`, and
 `DATA_DIR/ratings/<SET>.csv`. It writes the table from which a later
 model learns how much each signal is worth in the first days of a set. Both
 files are streamed, so memory stays small, and `--jobs` builds several sets at

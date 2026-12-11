@@ -23,21 +23,24 @@ The engine does not "lock in" colors based on the first few picks. It uses recen
 Instead of evaluating a card globally (e.g., its win rate across all 17Lands users), the engine identifies your leading "Color Pair" (e.g., Blue-Black/UB) and prioritizes data for that specific pairing.
 
 - **Gravity Logic:** The engine scores all 10 possible color pairs based on the weighted power of cards in your pool and the presence of "Gold" cards that reward specific pairs.
-- **Progressive Weighting:** Once your pool has a leading pair, a card's score is its Global GIHWR plus a weight times how much better (or worse) it does in that pair. The weight rises through each pack, from 0.65 at the first pick to 1.21 at the 13th, the last choice in a 14-card pack; it stops growing at the 15th, at 1.3. In Pick-Two drafts, where each pick takes two cards, pick N weighs like pick 2N − 1, when as many cards have left the pack. The pair's win rate is shrunk toward the global one when it has fewer than 1,000 games.
+- **Progressive Weighting:** Once your pool has a leading pair, a card's score is its Global GIHWR plus a weight times how much better (or worse) it does in that pair. The weight rises through each pack, from 0.65 at the first pick to 1.21 at the 13th, the last choice in a 14-card pack; it stops growing at the 15th, at 1.3. In Pick-Two drafts, where each pick takes two cards, pick N weighs like pick 2N − 1, when as many cards have left the pack. Since 4.32, a positive pair win rate with at least 10 samples counts in full; otherwise the overall rate is used. The previous shrinkage toward the overall rate below 1,000 samples is removed. The supporting replay used whole-format data, so it does not establish how this behaves during a new set's first days.
 - **Counted once:** The pair's win rate enters the score only through this weighting; there is no separate bonus for cards that do better in the pair than overall. When the weighting moves a card's score by 5 points or more (a third of a standard deviation), its reasons say so, for example **Better in UB (+6.2)** or **Worse in UB (-5.4)**.
 
 ---
 
-## 4. Sliding Commitment Curve (Lane Pressure)
+## 4. Color Commitment and Castability
 
-To prevent the engine from suggesting off-color cards too late in the draft, it applies a sliding scale of pressure based on the pick number.
+Since 4.33, Pack 1 has no off-color castability penalty, including late picks
+and gold cards. Pair-performance weighting and a flat `1.1x` bonus for cards
+castable in the detected lane still influence scores. The larger `1.3x`
+on-lane bonus for a short Pack 3 pool is removed.
 
-| Phase             | Picks         | Logic Name   | Behavior                                                                                                                  |
-| :---------------- | :------------ | :----------- | :------------------------------------------------------------------------------------------------------------------------ |
-| **P1 Picks 1-7**  | Stay Open     | Neutral      | No penalties for off-color cards. Encourages taking the best card regardless of color.                                    |
-| **P1 Picks 8-15** | Lane Pressure | Linear Decay | Applies a `-0.05` penalty multiplier per pick to off-color cards. By P1P15, off-color cards are significantly suppressed. |
-| **Pack 2**        | Soft Lock     | Disciplined  | Severe penalties (up to 85% reduction) for cards outside your top 2-3 colors unless they are massive bombs.               |
-| **Pack 3**        | Hard Lock     | Committed    | Total exclusion of off-color cards (95% penalty) to ensure the final pool is playable.                                    |
+From Pack 2 onward, the top two lane colors define off-color requirements.
+Unsupported off-color cards receive `0.05x` in Pack 2 and `0.01x` in Pack 3.
+Double off-color pips with fewer than two fixing cards receive `0.01x`.
+Supported single-pip splashes receive `0.3x`; qualifying bombs and premium
+removal have separate splash allowances. Hybrid requirements are checked per
+symbol, as described in [hybrid-mana.md](hybrid-mana.md).
 
 ---
 
@@ -45,10 +48,11 @@ To prevent the engine from suggesting off-color cards too late in the draft, it 
 
 Modern Limited is dictated by "Mana Velocity" and "Mana Stability."
 
+- **Removed penalties (4.33):** Curve Too Heavy (`0.7x` after four 5+ mana cards) and Removal Saturated (`0.8x` after six removal spells) no longer affect scores.
+- **Creature Quota:** From Pack 2, creatures receive `1.25x` when the projected creature count is below 13.
 - **Velocity Target:** 7+ "Early Plays" (CMC <= 2 Creatures or cheap interaction).
 - **Velocity Hunger:** The engine projects your final 2-drop count based on your current pool relative to the remaining picks in the draft. If the projection is below 7 entering Pack 2, early plays receive a "Critical: Needs 2-Drops" multiplier (up to 1.5x).
-- **Top-Heavy Penalty:** If you have 4+ cards costing 5+ mana, expensive cards receive a `0.7x` dampening multiplier to prevent "clunky" hands.
-- **Dynamic Fixing Hunger:** The engine actively monitors whether you are drafting a highly synergistic 2-color deck, or moving towards a "Good Stuff" 3/4-color splash strategy. If the number of drafted off-color playables exceeds your dedicated fixing tools (dual lands, treasures, dorks) by Pack 2, fixing cards receive a massive `1.4x` "Critical: Needs Fixing" multiplier.
+- **Dynamic Fixing Hunger:** The engine actively monitors whether you are drafting a highly synergistic 2-color deck, or moving towards a "Good Stuff" 3/4-color splash strategy. If the number of drafted off-color playables exceeds your dedicated fixing tools (dual lands, treasures, dorks) by Pack 2, fixing cards receive a massive `1.4x` "Critical: Needs Fixing" multiplier. The optional `1.15x` Premium Fixing and `1.3x` Enables Bomb Splash bonuses are removed in 4.32. Castability splash rules, including Greedy Bomb Splash, remain separate.
 
 ---
 
@@ -56,19 +60,18 @@ Modern Limited is dictated by "Mana Velocity" and "Mana Stability."
 
 The engine estimates each card's chance of coming back from its ALSA and its rank in the pack, and shows it in the Wheel column. It doesn't change the card's score. Packs with fewer than 9 cards, and picks 9 and later, show no chance. The existing curves assume eight-player, one-card picks: Pick-Two and other pod sizes show no percentage until a suitable model exists. This does not disable the scanner's pack-return tracker.
 
-In Pick-Two, archetype weighting and first-pack off-color pressure both use
-pick `2N - 1` for passing round `N`, so commitment advances with cards removed.
+In Pick-Two, archetype weighting uses pick `2N - 1` for passing round `N`,
+so weighting advances with cards removed. Pack 1 has no off-color penalty.
 
 Replays of 15,000 17Lands drafts showed that value over replacement, the late-signal bonus, the wheel multiplier, the signal tie-breaker and the pack 3 deck-improvement bonus didn't change the advisor's picks or how following it related to winning, so the engine no longer uses them (v4.28). The Open Lanes panel still shows lane signals.
 
 ---
 
-## 7. Semantic Role Analysis (Interaction & Tricks)
+## 7. Semantic Role Analysis (Interaction)
 
-The app parses Scryfall community tags to understand a card's functional role.
+The app parses Scryfall community tags to understand a card's functional role. The artifact, graveyard and counters synergy multipliers and their three ETL tag queries were removed in 4.32 because those tags were absent from the checked datasets. Custom datasets carrying those tags no longer receive the corresponding bonuses.
 
-- **Hard Removal Quota:** Targets 3+ removal spells. If the pool is lacking entering Pack 2, interaction cards receive a `1.3x` panic multiplier. Conversely, if you have 6+ removal spells, new ones are penalized (`0.8x`).
-- **Trick Diminishing Returns:** Combat tricks and Auras (Enhancements) are capped at 3. Beyond this, they receive a severe `0.5x` penalty.
+- **Hard Removal Quota:** Targets 3+ removal spells. If the pool is lacking entering Pack 2, interaction cards receive a `1.3x` panic multiplier.
 
 ---
 
@@ -88,12 +91,14 @@ Users can click a single button to perfectly balance their lands using Pro-Tour 
 - **Pip Volume Calculation:** Counts the exact number of specific colored mana symbols.
 - **Universal Fixer Detection:** Explicitly identifies Treasure-makers, Fetchlands, and "Any Color" dorks.
 - **Hybrid Mana Resolution:** Pays hybrid mana (e.g., `{W/U}`) with a color the deck already plays; `{2/U}` and `{U/P}` never force a color. Castability, splash checks, mana allocation and deck labels share these rules; see [hybrid-mana.md](hybrid-mana.md).
+- **Allocation (4.33):** Auto Lands uses the pip-based mana allocation rule directly, without simulating land permutations. It fills `max(0, 40 − spell copies)` land slots, retains nonbasics that fit, moves trimmed nonbasic copies to the sideboard, and replaces the basics.
 - **Splash Starvation Protection:** Strictly caps basic land allocations for splash colors to prevent main-color starvation.
 
 ### B. Monte Carlo Simulation
 
 Evaluates the user's custom deck by running a **10,000-game Monte Carlo simulation**.
 
+- Simulates every card copy for decks of 40 cards or more; larger decks are no longer truncated to 40 (4.33). Decks smaller than 40 are not simulated.
 - Applies pro-level London mulligan heuristics.
 - Calculates probabilities for `cast_t2/t3/t4`, Mana Screw, Mana Flood, and Color Screw.
 - **Mana filters** (Prophetic Prism, Chromatic Star), whose mana abilities cost as much mana as they make, count toward the colors a deck can cast but not toward its mana. Signets, Sol Ring, mana dorks and Treasure makers stay ramp.
@@ -103,24 +108,30 @@ Evaluates the user's custom deck by running a **10,000-game Monte Carlo simulati
 
 The deck builder ranks its candidate builds by a deck score:
 
-`75 + 12 × card quality + 3.5 if two colors or fewer + 3.2 for a supported domain deck − 2.5 per missing fixing card − 10 per missing spell`
+`75 + 12 × card quality + color adjustment − 2.5 per missing fixing card − 10 per missing spell`
 
-- **Card quality** is the mean win rate of the deck's spells, in standard deviations from the format mean.
-- **Supported domain:** a deck of 3+ colors with 2+ domain payoffs and 4+ fixing cards.
-- **Missing fixing:** for other decks of 3+ colors, fixing cards short of one per color beyond the first.
+- **Card quality** is the mean overall win rate of the deck's spells, in standard deviations from the format mean. The scorer uses its rating fallback when overall data is missing. The builders also use pair win rates to choose cards within a pair.
+- **Color adjustment** is 0 for up to two colors with no splash, −1.5 plus another −0.4 per splash spell copy for up to two main colors with a splash, −3.3 for three main colors, and −5.0 for three main colors with a splash or at least four main colors. A spell counts once per copy if its card colors include any declared splash color. The splash terms appear together in the deck's score notes.
+- **Missing fixing:** for decks of 3+ colors, fixing cards short of one per color beyond the first.
 - **Missing spells:** spells short of a full deck for the pool size, less one.
 
-The weights were fit to about 480,000 17Lands Premier Draft decks over ten sets, comparing players of similar skill (`Tools/DeckScoreFit`). Curve, evasion and tribal adjustments were worth about zero once card quality was counted, so the score leaves them out. The missing-fixing weight is fit instead to which candidate builds drafters chose; see [the deck builder's suggestions before and after](logs/deck-builder-before-after.md).
+The weights were fit to about 915,000 17Lands Premier Draft decks over twenty sets, comparing players of similar skill (`Tools/DeckScoreFit`). Curve, evasion, tribal and supported-domain adjustments were worth about zero once card quality was counted, so the score leaves them out. Version 4.33 switched the fit to overall ratings and removed the supported-domain bonus. Version 4.34 uses decks of up to two colors as the baseline and refits the color adjustments and score-to-record calibration. The missing-fixing weight is fit instead to which candidate builds drafters chose; see [the deck builder's suggestions before and after](logs/deck-builder-before-after.md).
 
-The **estimated record** (`[Est: 3.5 wins]`) is the expected number of wins for a deck of that score: in Premier Draft, an event that ends at 7 wins or 3 losses; in Traditional Draft, three best-of-three matches.
+Since 4.33, the Monte Carlo simulation's rates are shown with each build and don't change its score; color screw, mana screw and flood penalties are removed.
+
+Draft suggestions generate Consistent, splash and Domain / Soup candidates; the Tempo candidate is removed in 4.33. The best Safe Core is promoted to first place only when within six score points of the leader; otherwise it stays in score order. There is no longer a separate promotion to second place. Sealed Studio still generates its Aggro/Tempo shell using the quick curve builder.
+
+The **estimated record** (`[Est: 3.5 wins]`) converts the score to game-win log odds using `0.1503 + 0.05048 × (score − 75)`. It then estimates wins in a Premier Draft event that ends at 7 wins or 3 losses, or in three best-of-three Traditional Draft matches.
+
+Version 4.35 adds a deck-value helper for advisor development. For each distinct card in a pack, it measures how much adding one copy changes the pool's best quick-build score. It tries consistency, curve, splash and soup builds. Early pools receive colorless three-mana creatures rated at the set mean, starting with 22 before the first pick and reaching zero by the last. Both sides of a comparison use the same fillers. Stacked pool entries contribute every copy, and a supplied tier list can rate a card that lacks win-rate data. Live draft picks continue to use the existing advisor score.
 
 ### D. On-Demand AI Auto-Optimizer
 
-Users can actively "brute-force" permutations of their current deck configuration via a dedicated background task.
+The Auto-Optimize button makes one swap, **Power Up**, in a background task.
 
-- It generates variations: **Play 18 Lands**, **Play 16 Lands**, **Curve Lower**, **Power Up**, and **Fix Mana Base** (swapping colorless utility lands for core colored basics).
-- It simulates thousands of games for each variation simultaneously.
-- Selects the deck configuration that maximizes `cast_t2/t3/t4` + `curve_out` while heavily penalizing `color_screw`, `mana_screw`, and `flood`.
+- The two colors with the most mana symbols among the deck's spell copies determine the GIH win-rate table. Equal pip counts follow WUBRG order. Sideboard spells may use any active spell color, including a splash. Each spell uses its pair rating when available, then its All Decks rating. The lowest-rated main-deck spell and the highest-rated eligible sideboard spell exchange one copy only when both have data and the incoming rate is higher.
+- No simulation chooses the swap. The resulting deck is simulated over 10,000 games for display.
+- Through 4.34 the button simulated up to six kinds of one-card change (Power Up, Curve Lower, 16 or 18 lands, Fix Mana Base, Optimize Mana) over 500 games each and kept the best by a weighted fitness. On 346,299 17Lands decks from 19 sets, always making the Power Up swap raised the deck score by 0.75 win rate points [0.70, 0.79] more than that. A rerun on 345,704 fresh decks repeated it with the guard: +0.75 [0.71, 0.80] over the old button. The guard blocks a swap in 0.84% of decks; on those the plain swap lowered the score by 0.16 on average. A second rerun on 4.34's deck score (with the splash price), 208,567 more fresh decks from 14 sets, gave +0.72 [0.68, 0.77]; the guard blocked 0.95% of swaps, which lowered the score by 0.17 on average. The deck score can't price lands, so the land swaps that were dropped are unjudged; Auto Lands handles the mana base.
 
 ---
 
@@ -139,7 +150,42 @@ Transitions into a Post-Draft Recap tracking:
 Added in v4.15, the application includes a dedicated workspace for Sealed deckbuilding.
 
 - **AI Shell Generator:** Because Sealed pools contain 90+ cards, it's difficult to find the correct lane manually. The AI evaluates the pool and generates the Top 3 mathematically optimal 40-card shells on demand:
-  1. **Best 2-Color:** The most consistent 2-color pair based on raw power and curve.
-  2. **Greedy Splash:** Automatically forces the best off-color Bomb into the deck, strictly allocating appropriate fixing lands/treasures.
+  1. **Safe 2-Color:** The best 2-color pair, built from its strongest playables.
+  2. **Greedy Splash:** Automatically forces the best off-color Bomb into the deck, adding the pool's useful fixing lands. Its score uses the same splash adjustment as draft suggestions.
   3. **Aggro/Tempo:** Filters the secondary best color pair through a strict CMC penalty to build a low-to-the-ground deck.
 - **Visual Deckbuilder:** A 1-to-1 recreation of the MTGA client's column-based (CMC sorted) drag-and-drop workspace, complete with real-time image caching via the `ThreadPoolExecutor`.
+
+
+## 12. Evidence and Historical Rating Models
+
+The [six-rule experiment](../experiments/2026-11-03-rule-targets/RESULTS.md)
+adds creature, removal and early-play shortfall tests to the original three
+rules. Its supported associations do not establish the advisor's multiplier
+sizes or show that the thresholds themselves improve picks.
+
+The [rating experiment](../experiments/2026-11-03-rating-parts/RESULTS.md)
+compares predictions for held-out two-color decks with folds grouped by draft.
+The [pair-parts experiment](../experiments/2026-11-08-pair-parts/RESULTS.md)
+separates a pair's overall level from a card's fit within it. Whole-deck
+prediction and within-pack ranking answer different questions; these results
+do not directly prescribe replacement pick weights.
+
+The tools retain the pre-4.32 shrunk rating under the historical name `engine`
+so committed reports remain reproducible. The current advisor's unshrunk pair
+rate corresponds to the `no-shrinkage` variant, not that historical baseline.
+
+
+The [joint-removal replay](../experiments/2026-11-15-joint-removals/RESULTS.md)
+compares the combined simplifications with an earlier engine. Its pools used
+card-column order, and whole-format ratings include the replayed drafts.
+The [lane-accuracy experiment](../experiments/2026-11-15-lane-accuracy/RESULTS.md)
+measures agreement with the colors drafters played, not the best possible colors.
+It identified the pool-order discrepancy fixed in AdvisorReplay for 4.33.
+The live lane rule is unchanged; a stronger card-count yardstick in this
+experiment is not a shipped replacement.
+
+AdvisorReplay's holdout mode compares ratings rebuilt from the same game dump
+with and without the sampled drafts' games. Its draft simulation lets each
+advisor pick from the logged packs, models wheel swaps, and uses the base scorer
+to grade both resulting decks. The simulation reports estimated game win rates
+under those assumptions. See the [AdvisorReplay guide](../Tools/AdvisorReplay/README.md).
