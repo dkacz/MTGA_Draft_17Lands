@@ -12,6 +12,7 @@ from src.utils import (
 from src.rating_prior import apply_rating_prior
 from typing import List, Dict, Tuple
 import copy
+import os
 import threading
 import time
 import tempfile
@@ -362,7 +363,15 @@ class Dataset:
 
         # Predicted GIH WR for cards 17Lands has not rated, when the set has a
         # prior file. Every load recomputes it from the dataset's current ALSA.
-        apply_rating_prior(json_data)
+        # The set code comes from the meta of datasets that the app exported,
+        # else from a dataset file name ("CUBE-POWERED_PremierDraft_..._Data.json"),
+        # else from the cards (rating_prior._set_code).
+        file_name = os.path.basename(file_location)
+        apply_rating_prior(
+            json_data,
+            set_code=(json_data.get("meta") or {}).get("set_code")
+            or (file_name.split("_", 1)[0] if "_" in file_name else None),
+        )
 
         with self._resolution_lock:
             self._invalidate_resolution()

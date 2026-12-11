@@ -72,5 +72,9 @@
       "e95fd9365a86464cae2451e34c39102a": "Marc",
       "3ceeafffe39348e6824ea8605b3e6e89": "Alex"
     }
+  },
+  "CUBE-POWERED": {
+    "expansion": "Cube - Powered",
+    "draftsim_js": "https://draftsim.com/generated/arena_powered_cube.js"
   }
 }

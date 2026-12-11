@@ -2,8 +2,10 @@
 
 The tables are the input of a model that predicts GIH WR for cards that 17Lands
 has not rated yet. The sources are the Limited Level-Ups tier lists on 17Lands
-and the Draftsim set review. Each row is one grade that one source gave to one
-card, with the card named exactly as 17Lands names it. Every raw response is kept on disk,
+and the Draftsim set review, and for a cube the Draftsim ratings of its cards,
+which the cube's entry in sets.json names under "draftsim_js". Each row is one
+grade that one source gave to one card, with the card named exactly as 17Lands
+names it. Every raw response is kept on disk,
 so a rerun reads the saved responses and sends no new requests.
 
 Usage:
@@ -48,6 +50,8 @@ DRAFTSIM_REVIEW = "https://draftsim.com/mtg-{slug}-limited-set-review/"
 SEVENTEEN_FILTERS = "https://www.17lands.com/data/filters"
 SEVENTEEN_RATINGS = "https://www.17lands.com/card_ratings/data?expansion={code}&format=PremierDraft&start_date={day}"
 SEVENTEEN_TIER_LIST = "https://www.17lands.com/data/tier_list/{list_id}?date={date}"
+# The cards of a cube's current edition. 17Lands names a cube as "Cube - Powered".
+SEVENTEEN_CUBE = "https://www.17lands.com/api/card_data?expansion={expansion}&event_type=PremierDraft&time_period=LATEST_EVENT"
 
 def parse_utc(text):
     """Datetime in UTC from an ISO 8601 string, read as UTC when it has no offset."""
@@ -179,6 +183,14 @@ def seventeen_names(code, release, fetcher, data_dir):
     return [row["name"] for row in rows], url
 
 
+def cube_names(expansion, fetcher):
+    """17Lands card names of the current edition of a cube, and their URL."""
+    url = SEVENTEEN_CUBE.format(expansion=urllib.parse.quote(expansion))
+    data = fetcher.json(url, f"17lands/card_data_{expansion.replace(' ', '')}_LATEST_EVENT_{TODAY}.json")
+    rows = data["data"] if isinstance(data, dict) else data
+    return [row["name"] for row in rows], url
+
+
 def release_times(fetcher):
     """Arena release time of every set, from the start_dates field of the 17Lands filters."""
     data = fetcher.json(SEVENTEEN_FILTERS, f"17lands/filters_{TODAY}.json")
@@ -234,6 +246,33 @@ def collect_draftsim(code, release, fetcher, index):
         entries += [entry("draftsim", author, name, raw, draftsim_value(raw), published, release) for name in names]
     document = {"source": "draftsim", "list_name": author, "id": url, "title": plain_text(re.search(r"<title>(.*?)</title>", page, re.S).group(1)),
                 "url": url, "published_at": iso(published), "updated_at": json_ld_value(page, "dateModified"), "ratings": len(entries)}
+    return entries, [document]
+
+
+def draftsim_js_ratings(text):
+    """(card name, rating) for each card of a Draftsim cube file, a JavaScript
+    array of objects such as {name:"Black_Lotus", ..., myrating:"5", ...} that
+    writes spaces in names as underscores."""
+    return [(name.replace("_", " "), rating)
+            for name, rating in re.findall(r'\{name:"([^"]*)"[^{}]*?myrating:"([^"]*)"', text)]
+
+
+def collect_draftsim_js(url, fetcher):
+    """Rows of the Draftsim ratings of a cube's cards, on Draftsim's 0-5 scale.
+
+    The ratings carry no date. A cube has no release either, and the ratings
+    exist before every event of the cube, so each row counts as given before
+    the release."""
+    text = fetcher.text(url, f"draftsim/{Path(urllib.parse.urlsplit(url).path).name}")
+    entries = []
+    for name, raw in draftsim_js_ratings(text):
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        entries.append({**entry("draftsim", "Draftsim", name, raw, value, None, None), "before_release": True})
+    document = {"source": "draftsim", "list_name": "Draftsim", "id": url, "title": Path(url).name,
+                "url": url, "published_at": "", "updated_at": "", "ratings": len(entries)}
     return entries, [document]
 
 
@@ -293,11 +332,16 @@ def entry(source, list_name, name, grade_raw, grade_value, published, release):
 
 def collect_set(code, config, context):
     """Collects every source of one set, writes its table and its source record, and returns the record."""
-    fetcher, release = context["fetcher"], context["releases"][code]
-    names, names_source = seventeen_names(code, release, fetcher, context["data"])
-    index = NameIndex(names)
-    # Each task is (source, what it reads, function). A tier list task names its list id.
-    tasks = [("draftsim", code, lambda: collect_draftsim(code, release, fetcher, index))]
+    fetcher, release = context["fetcher"], context["releases"].get(code)
+    if "draftsim_js" in config:
+        names, names_source = cube_names(config["expansion"], fetcher)
+        index = NameIndex(names)
+        tasks = [("draftsim", config["draftsim_js"], lambda: collect_draftsim_js(config["draftsim_js"], fetcher))]
+    else:
+        names, names_source = seventeen_names(code, release, fetcher, context["data"])
+        index = NameIndex(names)
+        # Each task is (source, what it reads, function). A tier list task names its list id.
+        tasks = [("draftsim", code, lambda: collect_draftsim(code, release, fetcher, index))]
     tasks += [("llu", i, lambda i=i, who=who: collect_tier_list("llu", i, who, release, fetcher)) for i, who in config.get("llu", {}).items()]
 
     entries, documents, failures = [], [], []

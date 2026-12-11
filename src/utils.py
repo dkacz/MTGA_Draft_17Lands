@@ -485,11 +485,14 @@ def read_dataset_info(filename: str, codes=None, names=None):
 
         if is_custom:
             # Preset-era downloads record meta.time_period; its label is the
-            # honest description of what was fetched. Older files fall back to
-            # the date-range suffix.
+            # honest description of what was fetched, and the start date that
+            # the file keeps for validation (30 days before the download)
+            # describes nothing, so the Start column shows a dash. Older files
+            # fall back to the date-range suffix.
             time_period = json_data["meta"].get("time_period")
             if time_period:
                 user_group = f"{user_group} ({time_period_label(time_period)})"
+                start_date = "—"
             else:
                 try:
                     s = f"{start_date[5:7]}/{start_date[8:10]}"

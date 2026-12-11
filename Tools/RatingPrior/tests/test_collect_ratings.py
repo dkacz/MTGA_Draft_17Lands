@@ -61,3 +61,53 @@ def test_tier_at_reads_the_history_at_the_release_time():
     assert cr.tier_at(history, 3, RELEASE, "D") == ("D", datetime(2026, 11, 10, 18, 42, 34, tzinfo=timezone.utc))
     assert cr.tier_at(history, 4, RELEASE, "TBD")[0] == "TBD"
     assert cr.tier_at(history, 5, RELEASE, "B") == ("B", None)
+
+
+CUBE_JS = (
+    '/* Set formation for arena_powered_cube */\n'
+    'var arena_powered_cube = [{name:"Black_Lotus", castingcost1:"", type:"Spell", myrating:"5", '
+    'colors:[0, 0, 0, 0, 0], colorsort:"5"},{name:"Zero,_Incorporeal_Sensate", castingcost1:"1UB", '
+    'myrating:"2.9", colors:[2, 0, 2, 0, 0]},{name:"Unknown_Card", myrating:"1.5", colors:[0, 0, 0, 0, 0]}];'
+)
+
+
+def test_draftsim_js_ratings_read_names_with_spaces_and_ratings():
+    assert cr.draftsim_js_ratings(CUBE_JS) == [
+        ("Black Lotus", "5"), ("Zero, Incorporeal Sensate", "2.9"), ("Unknown Card", "1.5"),
+    ]
+
+
+class SavedFetcher:
+    """A Fetcher that answers from a dict of URL to body."""
+
+    def __init__(self, bodies):
+        self.bodies = bodies
+
+    def text(self, url, cache_name):
+        return self.bodies[url]
+
+    def json(self, url, cache_name):
+        import json
+        return json.loads(self.bodies[url])
+
+
+def test_cube_table_rates_17lands_cards_before_release(tmp_path):
+    import csv
+    import json
+
+    js_url = "https://draftsim.com/generated/arena_powered_cube.js"
+    names_url = cr.SEVENTEEN_CUBE.format(expansion="Cube%20-%20Powered")
+    names = [{"name": "Black Lotus"}, {"name": "Zero, Incorporeal Sensate"}, {"name": "Sol Ring"}]
+    fetcher = SavedFetcher({js_url: CUBE_JS, names_url: json.dumps({"data": names})})
+    config = {"expansion": "Cube - Powered", "draftsim_js": js_url}
+
+    record = cr.collect_set("CUBE-POWERED", config, {"fetcher": fetcher, "data": tmp_path, "releases": {}})
+
+    with open(tmp_path / "ratings" / "CUBE-POWERED.csv", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [(r["card_name"], r["source"], r["grade_value"], r["before_release"]) for r in rows] == [
+        ("Black Lotus", "draftsim", "5", "true"),
+        ("Zero, Incorporeal Sensate", "draftsim", "2.9", "true"),
+    ]
+    assert record["seventeen_names"] == 3 and record["matched_names"] == 2
+    assert record["unmatched"] == [{"source": "draftsim", "list_name": "Draftsim", "name": "Unknown Card"}]

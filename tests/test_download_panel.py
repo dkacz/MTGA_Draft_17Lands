@@ -583,7 +583,9 @@ class TestDownloadSetPicker:
         panel._commit_set_entry()
         assert panel.vars["set"].get() == "Outlaws of Thunder Junction"
         assert panel.vars["start"].get() == "2024-04-16"
-        assert panel.vars["event"].get() == "QuickDraft"
+        # The fork selects the first format that the set's metadata lists,
+        # which 17Lands offers first, not the alphabetical first.
+        assert panel.vars["event"].get() == "TradDraft"
         assert len(panel.om_set.cget("values")) == 61
 
     def test_unknown_or_ambiguous_text_reverts(self, panel):
@@ -596,11 +598,11 @@ class TestDownloadSetPicker:
     def test_list_pick_applies_the_set(self, panel):
         panel.vars["set"].set("Outlaws of Thunder Junction")
         panel._on_set_selected()
-        assert panel.vars["event"].get() == "QuickDraft"
-        # re-committing the same set (e.g. on focus out) keeps the user's event
-        panel.vars["event"].set("TradDraft")
-        panel._commit_set_entry()
         assert panel.vars["event"].get() == "TradDraft"
+        # re-committing the same set (e.g. on focus out) keeps the user's event
+        panel.vars["event"].set("QuickDraft")
+        panel._commit_set_entry()
+        assert panel.vars["event"].get() == "QuickDraft"
 
     def test_popup_focus_preserves_filtered_selection(self, root, panel):
         panel.pack(fill="both", expand=True)
