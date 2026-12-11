@@ -4,11 +4,11 @@
 
 [Download this fork's releases](https://github.com/dkacz/MTGA_Draft_17Lands/releases/latest).
 
-Version 4.37 includes the upstream releases 4.32 to 4.35 and keeps this
-fork's pick advisor. A cube's prior file is named after the cube, for example
-CUBE-POWERED_prior.json, and without a prior file a card's missing color-pair
-GIH WR is predicted from its overall GIH WR when the dataset has the pairs'
-game counts.
+Version 4.37 merges upstream releases 4.32 through 4.35 while keeping this
+fork's pick advisor. Cube sets now download and load their own prior file
+(such as `CUBE-POWERED_prior.json`), missing in-color pair GIH WR values are
+predicted even when a set has no prior file, and time-period downloads show a
+dash in the Datasets Start column.
 
 Version 4.36 downloads the prior file of a set from this fork's rating-priors
 release whenever the app syncs or downloads a new dataset of the set, so the
