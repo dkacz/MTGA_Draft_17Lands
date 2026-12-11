@@ -9,8 +9,20 @@ Two more scripts work on the same decks. `games.py` reads the dump again and
 keeps each sampled deck's games (on the play, mulligans, result, opening hand)
 and, in five folds by draft, how often each card was in hand or in the deck and
 won, so a deck can be rated from the other folds' games without its own.
-`rules.py` tests three of the advisor's pick rules on the decks' results; see
-`experiments/2026-11-03-rule-targets/PROTOCOL.md`.
+
+`rules.py` tests six of the advisor's pick rules on the decks' results; see
+`experiments/2026-11-03-rule-targets/PROTOCOL.md`. `quality.py` and `horse.py`
+test which version of the card rating predicts the decks' results; see
+`experiments/2026-11-03-rating-parts/PROTOCOL.md`. `parts.py` splits the pair's
+part of that rating into the pair's level and the card's fit; see
+`experiments/2026-11-08-pair-parts/PROTOCOL.md`.
+
+The rating and pair-parts experiments preserve their pre-4.32 baseline:
+`engine` in their output includes sample-size shrinkage, while the live advisor
+no longer does (#259). The `no-shrinkage` variant represents that change.
+Keep the historical definitions when reproducing the committed reports; new
+experiments should explicitly identify the advisor version they evaluate.
+Whole-deck prediction results do not directly establish a better pick order.
 
 It is separate from the app: nothing in `src/` imports it, and the app doesn't
 need it to run. The weights it prints are pasted into `deck_scorer.py` by hand.
@@ -25,7 +37,14 @@ scorer that breaks the tool fails there.
 
 The deck score is `75 + sum of weight × feature`. Card quality (the deck's
 average rating, in standard deviations) is the main feature, and its weight of
-12 points sets the scale.
+12 points sets the scale. Since 4.33, live deck quality uses overall card
+win rates, with the scorer's fallback for missing overall data. In 4.34,
+decks of up to two colors are the baseline. The fit separates splashes into
+a fixed term and a term per spell copy, with separate penalties for three
+and four or more colors. Feature extraction passes the registered deck's
+splash colors when the selected version of the scorer accepts them. See the
+[scoring specification](../../docs/03-business-logic.md#c-deck-score--estimated-record)
+for the live weights and calibration.
 
 The fit is a logistic regression of each deck's game wins on its features.
 Each feature's weight comes out in score points: a weight of +3 means the
@@ -76,7 +95,7 @@ The run takes about 10 minutes. The report is on the run's summary page.
 
 ```sh
 SET=FRA
-curl -fsSLo games.csv.gz "https://17lands-public.s3.amazonaws.com/analysis_data/game_data/game_data_public.$SET.PremierDraft.csv.gz"
+curl -fsSLo games.csv.gz "https://data.17landscapes.com/analysis_data/game_data/game_data_public.$SET.PremierDraft.csv.gz"
 curl -fsSLo dataset.json.gz "https://unrealities.github.io/MTGA_Draft_17Lands/${SET}_PremierDraft_All_Data.json.gz"
 
 poetry run python Tools/DeckScoreFit/decks.py --games games.csv.gz --decks 5000 --out decks.json.gz

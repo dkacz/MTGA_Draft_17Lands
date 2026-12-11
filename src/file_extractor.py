@@ -18,7 +18,7 @@ from typing import Dict
 from src import constants
 from src.advisor.card_features import get_own_token_creation_text
 from src.logger import create_logger
-from src.rating_prior import fetch_prior
+from src.rating_prior import fetch_prior, prior_set_code
 from src.utils import Result, check_file_integrity, clean_string
 from src.ui_progress import UIProgress
 from src.seventeenlands import Seventeenlands
@@ -1680,6 +1680,9 @@ class FileExtractor(UIProgress):
                 )
             )
             location = os.path.join(constants.SETS_FOLDER, output_file)
+            # The code under which the set's prior file is fetched and loaded.
+            set_code = prior_set_code(self.selected_sets.seventeenlands[0])
+            self.combined_data["meta"]["set_code"] = set_code
 
             # Validate a sibling temporary file before replacing the last
             # usable dataset. Readers never see a partially written JSON file.
@@ -1723,7 +1726,7 @@ class FileExtractor(UIProgress):
 
             # The set's prior file, if published, is in place before the UI
             # reloads the new dataset. fetch_prior logs its own failures.
-            fetch_prior(self.selected_sets.seventeenlands[0])
+            fetch_prior(set_code)
 
             from src.utils import invalidate_local_set_cache
 

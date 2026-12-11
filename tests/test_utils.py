@@ -124,6 +124,10 @@ def test_retrieve_local_set_list_custom_preset_label(
     assert not error_list
     assert len(file_list) == 1
     assert file_list[0][2] == "All (Latest Event)"
+    # The Start column shows no date for a preset download, the End column
+    # keeps the file's end date.
+    assert file_list[0][3] == "—"
+    assert file_list[0][4] == "2026-07-08"
 
 
 @patch("src.utils.os.path.exists")

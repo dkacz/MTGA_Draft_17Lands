@@ -20,6 +20,7 @@ def test_auto_lands_counts_stacked_copies(nonbasic_count, expected_basics):
              if nonbasic_count else [])
     panel = SimpleNamespace(
         deck_list=spells + lands,
+        sb_list=[],
         after=lambda delay, callback: callback(),
         _show_sim_loading=MagicMock(), _show_sim_error=MagicMock(),
         _update_tables=MagicMock(), _render_deck_stats=MagicMock(),
@@ -30,12 +31,40 @@ def test_auto_lands_counts_stacked_copies(nonbasic_count, expected_basics):
         return [{"name": "Forest", "types": ["Land", "Basic"], "count": 1}
                 for _ in range(forced_count)]
 
-    with patch("src.advisor.mana_base.brute_force_mana_base", side_effect=make_basics) as optimize:
+    with patch("src.ui.windows.custom_deck.calculate_dynamic_mana_base", side_effect=make_basics) as optimize:
         CustomDeckPanel._run_auto_lands_task(panel)
 
     panel._show_sim_error.assert_not_called()
     assert optimize.call_args.kwargs["forced_count"] == expected_basics
     assert sum(c.get("count", 1) for c in panel.deck_list) == 40
+    assert sum(c["count"] for c in panel.sb_list) == max(0, nonbasic_count - 17)
+
+
+def test_auto_lands_moves_trimmed_nonbasics_to_sideboard():
+    from types import SimpleNamespace
+
+    spells = [{"name": f"Spell {i}", "count": 1, "types": ["Creature"],
+               "colors": ["G"], "mana_cost": "{1}{G}", "cmc": 2} for i in range(38)]
+
+    def land(name, wr, count):
+        return {"name": name, "types": ["Land"], "count": count,
+                "deck_colors": {"All Decks": {"gihwr": wr}}}
+
+    panel = SimpleNamespace(
+        deck_list=spells + [land("Dual A", 58.0, 2), land("Dual B", 50.0, 2)],
+        sb_list=[land("Dual B", 50.0, 1)],
+        after=lambda delay, callback: callback(),
+        _show_sim_loading=MagicMock(), _show_sim_error=MagicMock(),
+        _update_tables=MagicMock(), _render_deck_stats=MagicMock(),
+        _update_basics_toolbar=MagicMock(), _run_monte_carlo_task=MagicMock(),
+    )
+
+    with patch("src.ui.windows.custom_deck.calculate_dynamic_mana_base", return_value=[]):
+        CustomDeckPanel._run_auto_lands_task(panel)
+
+    lands = [(c["name"], c["count"]) for c in panel.deck_list if "Land" in c["types"]]
+    assert lands == [("Dual A", 2)]
+    assert [(c["name"], c["count"]) for c in panel.sb_list] == [("Dual B", 3)]
 
 
 class TestCustomDeckPanel:
@@ -67,26 +96,32 @@ class TestCustomDeckPanel:
         assert any("Deck must have 40 cards to analyze" in text for text in labels)
 
     @pytest.mark.parametrize(
-        "strict_colors,expected_key",
-        [(["U", "W"], "WU"), (["G", "U"], "UG"), (["R", "W", "B"], "WR")],
+        "colors,expected_key",
+        [(["U", "W"], "WU"), (["G", "U"], "UG"), (["R", "G", "W"], "RG")],
     )
     def test_auto_optimize_passes_wubrg_archetype_key(
-        self, root, strict_colors, expected_key
+        self, colors, expected_key
     ):
         """The optimizer looks up deck_colors[archetype_key]; the key must be
         WUBRG-ordered like the dataset, not alphabetical (issue #203)."""
-        panel = CustomDeckPanel(root, MagicMock(), Configuration(), MagicMock())
-        panel.deck_list = [{"name": "Spell", "count": 40, "types": ["Creature"]}]
+        panel = MagicMock()
+        panel.deck_list = [
+            {"name": color, "count": count, "types": ["Creature"], "mana_cost": "{" + color + "}"}
+            for color, count in zip(colors, [12, 10, 1])
+        ]
+        panel.deck_list.append({
+            "name": "Land", "types": ["Land"],
+            "count": 40 - sum(c["count"] for c in panel.deck_list),
+        })
         panel.sb_list = []
 
         with patch(
-            "src.card_logic.get_strict_colors", return_value=strict_colors
-        ), patch(
-            "src.card_logic.optimize_deck", return_value=(None, None, None, "")
+            "src.card_logic.optimize_deck", return_value=(panel.deck_list, [], {}, "")
         ) as mock_opt:
-            panel._run_auto_optimize_task()
+            CustomDeckPanel._run_auto_optimize_task(panel)
 
         assert mock_opt.call_args[0][2] == expected_key
+        assert set(mock_opt.call_args[0][3]) == set(colors)
 
     def test_auto_lands_empty_spells(self, root):
         """Verify Auto-lands does not divide by zero if deck has 0 spells."""

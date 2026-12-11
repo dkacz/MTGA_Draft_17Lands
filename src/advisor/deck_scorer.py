@@ -109,20 +109,28 @@ def identify_top_pairs(pool, metrics, tier_data=None):
 # are one standard deviation of card quality, so the other weights are in the
 # same units: what the feature is worth, measured in card quality.
 #
-# The weights were fit to game results: about 480,000 17Lands Premier Draft
-# decks over ten sets, controlling for the player (Tools/DeckScoreFit). Curve,
+# The weights were fit to game results: about 915,000 17Lands Premier Draft
+# decks over twenty sets, controlling for the player (Tools/DeckScoreFit). Curve,
 # evasion and tribal adjustments were fit at about zero once card quality was
-# counted, so the score leaves them out.
+# counted, so the score leaves them out. So was a bonus for a 3+ color deck with
+# domain payoffs and four fixing cards.
 BASE_SCORE = 75.0
 WEIGHTS = {
-    # Mean rating of the deck's spells, in standard deviations from the format mean.
+    # Mean overall rating of the deck's spells, in standard deviations from the
+    # format mean.
     "card_quality": 12.0,
-    # 1 if the deck has two colors or fewer.
-    "two_colors": 3.5,
-    # 1 if a deck of 3+ colors has 2+ domain payoffs and 4+ fixing cards.
-    "domain_supported": 3.2,
-    # For a deck of 3+ colors that isn't a supported domain deck, fixing cards
-    # short of one per color beyond the first. Players rarely build such decks,
+    # The cost of colors beyond two, against a deck of two colors or fewer.
+    # Two main colors (or one) and a splash: a base, and more for each spell
+    # (copies counted) that needs a splash color. A small splash costs less
+    # than three main colors (experiments/2026-11-16-splash-price).
+    "splash": -1.5,
+    "splash_spells": -0.4,
+    # Three main colors, no splash.
+    "three_colors": -3.3,
+    # Three main colors and a splash, or four main colors or more.
+    "four_colors": -5.0,
+    # For a deck of 3+ colors, fixing cards short of one per color beyond the
+    # first. Players rarely build such decks,
     # so game results can't fit it; this is fit instead to which of the deck
     # builder's candidate builds drafters chose (see
     # docs/logs/deck-builder-before-after.md).
@@ -135,24 +143,30 @@ WEIGHTS = {
 # How each feature's adjustment is named in the deck's notes. Card quality is
 # the base of the score, so it gets no note.
 NOTES = {
-    "two_colors": "Rock-Solid Mana",
-    "domain_supported": "Supported Domain/Soup",
+    "splash": "Splash",
+    "splash_spells": "Splash",
+    "three_colors": "Three Colors",
+    "four_colors": "Four+ Colors",
     "missing_fixing": "Greedy Mana Strain",
     "missing_spells": "Incomplete Deck",
 }
 
 # The log-odds of winning a game, for a deck of BASE_SCORE and per point
-# above it, fit to the same games (Tools/DeckScoreFit).
-WIN_LOG_ODDS_AT_BASE = 0.0364
-WIN_LOG_ODDS_PER_POINT = 0.03871
+# above it, fit to the same games (Tools/DeckScoreFit). Two colors carry no
+# term, so an average two-color deck scores BASE_SCORE and wins a little more
+# than half its games.
+WIN_LOG_ODDS_AT_BASE = 0.1503
+WIN_LOG_ODDS_PER_POINT = 0.05048
 
 
-def _text(card):
-    return str(card.get("oracle_text", card.get("text", ""))).lower()
+def deck_features(
+    deck, colors, pool_size, metrics, tier_data=None, splash_colors=()
+):
+    """The deck's value for each feature in WEIGHTS, or None if it has no spells.
 
-
-def deck_features(deck, colors, pool_size, metrics, tier_data=None):
-    """The deck's value for each feature in WEIGHTS, or None if it has no spells."""
+    colors are all the deck's colors, and splash_colors the ones among them
+    that are a splash. The rest are its main colors.
+    """
     global_mean, global_std = metrics.get_metrics("All Decks", "gihwr")
     if global_mean == 0.0:
         global_mean = 54.0
@@ -169,11 +183,20 @@ def deck_features(deck, colors, pool_size, metrics, tier_data=None):
     arch_key = normalize_color_string(
         "".join(colors) if len(colors) <= 2 else "".join(colors[:2])
     )
+
+    def rating(card):
+        # The card's overall win rate, whatever the deck's colors. A pair's
+        # rates also carry how well the pair does as a whole, and between
+        # builds of different pairs the score over-rewarded that. A card with
+        # no overall rate falls back to get_card_rating().
+        stats = card.get("deck_colors", {}).get("All Decks", {})
+        overall = float(stats.get("gihwr") or 0.0)
+        if overall > 30.0:
+            return overall
+        return get_card_rating(card, [arch_key], metrics, tier_data)
+
     valid_ratings = [
-        get_card_rating(c, [arch_key], metrics)
-        for c in spells
-        for _ in range(c.get("count", 1))
-        if get_card_rating(c, [arch_key], metrics) > 0.0
+        r for c in spells for _ in range(c.get("count", 1)) if (r := rating(c)) > 0.0
     ]
     avg_gihwr = (
         sum(valid_ratings) / len(valid_ratings)
@@ -182,20 +205,21 @@ def deck_features(deck, colors, pool_size, metrics, tier_data=None):
     )
     features["card_quality"] = (avg_gihwr - global_mean) / global_std
 
-    if len(colors) <= 2:
-        features["two_colors"] = 1.0
-    else:
-        domain_payoffs = sum(
-            c.get("count", 1)
-            for c in spells
-            if "colors among" in _text(c) or "basic land types" in _text(c)
+    splash = set(splash_colors)
+    main = [c for c in colors if c not in splash]
+    if splash and len(main) <= 2:
+        features["splash"] = 1.0
+        features["splash_spells"] = sum(
+            c.get("count", 1) for c in spells if set(c.get("colors", [])) & splash
         )
-        fixing_count = ManaSourceAnalyzer(deck).total_fixing_cards
+    elif len(main) == 3 and not splash:
+        features["three_colors"] = 1.0
+    elif len(main) >= 3:
+        features["four_colors"] = 1.0
 
-        if domain_payoffs >= 2 and fixing_count >= 4:
-            features["domain_supported"] = 1.0
-        else:
-            features["missing_fixing"] = max(0, len(colors) - 1 - fixing_count)
+    if len(colors) > 2:
+        fixing_count = ManaSourceAnalyzer(deck).total_fixing_cards
+        features["missing_fixing"] = max(0, len(colors) - 1 - fixing_count)
 
     expected_spells = int(23 * (min(42, pool_size) / 42.0))
     if spell_count < expected_spells - 1:
@@ -204,22 +228,28 @@ def deck_features(deck, colors, pool_size, metrics, tier_data=None):
     return features
 
 
-def calculate_holistic_score(deck, colors, pool_size, metrics, tier_data=None):
+def calculate_holistic_score(
+    deck, colors, pool_size, metrics, tier_data=None, splash_colors=()
+):
     if not deck:
         return 0.0, ""
-    features = deck_features(deck, colors, pool_size, metrics, tier_data)
+    features = deck_features(
+        deck, colors, pool_size, metrics, tier_data, splash_colors
+    )
     if features is None:
         return 0.0, ""
 
     power_level = BASE_SCORE
-    breakdown_notes = []
+    noted = {}  # points by note; a splash's two parts share one note
     for name, weight in WEIGHTS.items():
         points = weight * features[name]
         power_level += points
         if points and name in NOTES:
-            breakdown_notes.append(
-                f"{NOTES[name]} ({'+' if points > 0 else '-'}{abs(points):.1f})"
-            )
+            noted[NOTES[name]] = noted.get(NOTES[name], 0.0) + points
+    breakdown_notes = [
+        f"{note} ({'+' if points > 0 else '-'}{abs(points):.1f})"
+        for note, points in noted.items()
+    ]
 
     return max(0.0, power_level), ", ".join(breakdown_notes)
 

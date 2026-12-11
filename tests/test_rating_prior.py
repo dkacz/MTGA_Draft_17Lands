@@ -450,3 +450,87 @@ def test_predicted_rows_get_amber_text_and_keep_their_background(session_tk_root
     assert str(tree.tag_configure("predicted_on_light", "foreground")) == PREDICTED_ON_LIGHT
     assert not str(tree.tag_configure("predicted_on_light", "background"))
     tree.destroy()
+
+
+def test_prior_set_code_joins_a_cube_name_and_keeps_set_codes():
+    code = rating_prior.prior_set_code
+    assert code("Cube - Powered") == code("CUBE-POWERED") == "CUBE-POWERED"
+    assert code("TRK") == code("trk") == "TRK"
+    assert code("") == code(None) == ""
+
+
+def test_set_code_prefers_the_given_code_then_meta_then_a_majority_of_cards():
+    trk = [dict(card(f"T{i}"), set="TRK") for i in range(4)]
+    others = [dict(card(f"O{i}"), set=f"S{i}") for i in range(6)]
+    data = dataset(*trk, *others)
+    # TRK has the most cards but less than half of them: no set.
+    assert rating_prior._set_code(data) == ""
+    assert rating_prior._set_code(dataset(*trk, *others[:4])) == "TRK"
+    data["meta"]["set_code"] = "Cube - Powered"
+    assert rating_prior._set_code(data) == "CUBE-POWERED"
+    assert rating_prior._set_code(data, "FRA") == "FRA"
+
+
+def test_cube_dataset_loads_the_cube_prior_and_never_a_set_prior(tmp_path, monkeypatch):
+    """A cube dataset whose cards mostly come from TRK reads the cube's prior
+    file, named after the dataset's file, and not TRK_prior.json."""
+    folder = tmp_path / "RatingPriors"
+    folder.mkdir()
+    write_prior(folder, {"A": {"authors": 2.0}})
+    os.replace(folder / "TST_prior.json", folder / "TRK_prior.json")
+    monkeypatch.setattr(constants, "RATING_PRIOR_FOLDER", str(folder))
+    cards = [dict(card(f"F{i}", ["G"], 55.0, 900), set="TRK") for i in range(10)]
+    data = dataset(*cards, dict(card("A", ["W"]), set="TRK"))
+    data["meta"].update(version=3.0, start_date="2026-11-10", end_date="2026-11-11")
+    path = tmp_path / "CUBE-POWERED_PremierDraft_All_Custom-LatestWithAllTime_Data.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    def card_a():
+        loaded = Dataset()
+        loaded.open_file(str(path))
+        return loaded.get_data_by_name(["A"])[0]["deck_colors"]["All Decks"]
+
+    assert card_a()["gihwr"] == 0.0
+    write_prior(folder, {"A": {"authors": 2.0}})
+    os.replace(folder / "TST_prior.json", folder / "CUBE-POWERED_prior.json")
+    stats = card_a()
+    assert stats["gihwr"] == 59.0 and is_predicted(stats)
+
+
+def test_without_a_prior_file_pair_values_use_the_learned_constants(tmp_path):
+    rates = {"WU": 56.0, "UB": 52.0, "WB": 54.0}
+    games = {"WU": 1000, "UB": 1000, "WB": 2000}
+    cards = pair_cards() + [card("Mox", [], 58.0, 900)]
+    data = dataset(*cards, color_ratings=rates, color_games=games)
+    assert apply_rating_prior(data, tmp_path) is None
+    wu, ub = pair_values(data, "WU"), pair_values(data, "UB")
+
+    weight = rating_prior.value_at(rating_prior.PAIR_CONSTANTS["color_weight"], 5000)
+    strength = rating_prior._color_strength(data, rating_prior.PAIR_CONSTANTS)
+    assert wu["Gold"]["gihwr"] == 60.0 and is_predicted(wu["Gold"])
+    assert wu["W0"] == {"gihwr": 54.0, "samples": 300}
+    assert wu["Mox"]["gihwr"] == pytest.approx(58.0 + weight * strength["WU"], abs=0.01)
+    assert ub["Mox"]["gihwr"] == pytest.approx(58.0 + weight * strength["UB"], abs=0.01)
+    # A card with a color outside the pair and an unrated card get nothing.
+    assert wu["Red"] == {"gihwr": 0.0, "samples": 20}
+    assert ub["Gold"] is None and ub["W0"] is None and ub["Unrated"] is None
+    assert wu["Unrated"] is None
+    # No card gets a predicted overall GIH WR.
+    assert not is_predicted(overall(data, len(cards) - 2))
+
+
+def test_without_a_prior_file_or_the_pairs_game_counts_pairs_stay_as_published(tmp_path):
+    data = dataset(*pair_cards(), color_ratings={"WU": 56.0, "UB": 52.0})
+    before = copy.deepcopy(data)
+    assert apply_rating_prior(data, tmp_path) is None
+    assert data == before
+
+
+def test_pair_constants_match_the_learned_constants():
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "Tools", "RatingPrior", "learned_constants.json"
+    )
+    with open(path, encoding="utf-8") as f:
+        learned = json.load(f)
+    for key, value in rating_prior.PAIR_CONSTANTS.items():
+        assert learned[key] == value

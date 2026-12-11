@@ -5,7 +5,6 @@ AI Deck Suggester and Auto-Optimizer. Generates distinct archetype variants.
 
 import copy
 import logging
-import itertools
 from src import constants
 from src.card_utils import get_functional_cmc, stack_cards
 from src.utils import normalize_color_string
@@ -16,7 +15,6 @@ from src.advisor.mana_base import (
     calculate_dynamic_mana_base,
     count_fixing,
     get_strict_colors,
-    create_basic_lands,
 )
 from src.advisor.deck_scorer import (
     get_card_rating,
@@ -33,7 +31,6 @@ GLOBAL_DECK_CACHE = {}
 # is still shown (the user always wants a non-soupy option) but left in place so
 # it doesn't masquerade as the best deck.
 SAFE_DECK_PROMOTE_TO_TOP_GAP = 6.0
-SAFE_DECK_PROMOTE_TO_SECOND_GAP = 20.0
 
 
 def deck_identity_colors(data):
@@ -73,6 +70,30 @@ def select_safe_deck_index(final_list):
     return -1
 
 
+def active_deck_colors(pips):
+    """The colors a deck's spells ask for, most pips first."""
+    return sorted((c for c, n in pips.items() if n > 0), key=lambda c: -pips[c])
+
+
+def score_build(deck, colors, pool_size, metrics, splash=(), tier_data=None):
+    """A built deck's (score, breakdown), as Suggest Deck ranks its decks.
+
+    colors are the colors the deck was built in and splash the ones among them
+    that are a splash. The rest are its main colors; any other color its spells
+    need is a splash too."""
+    spells = [c for c in deck if "Land" not in c.get("types", [])]
+    active = active_deck_colors(mana_color_demand(spells, colors))
+    main = [c for c in colors if c not in splash]
+    return calculate_holistic_score(
+        deck,
+        active,
+        pool_size,
+        metrics,
+        tier_data,
+        splash_colors=[c for c in active if c not in main],
+    )
+
+
 def clear_deck_cache():
     GLOBAL_DECK_CACHE.clear()
 
@@ -93,91 +114,39 @@ def get_sideboard(pool, deck_stacked):
     return sideboard
 
 
-def brute_force_mana_base(spells, non_basic_lands, colors, forced_count=17):
-    """
-    Finds the absolute optimal mana base by simulating dozens of permutations
-    around the mathematical baseline.
-    """
-    if forced_count <= 0:
-        return []
+def _swap_one(deck, sb, out_card, in_card):
+    """Move one copy of `out_card` from the deck to the sideboard and one copy
+    of `in_card` from the sideboard to the deck."""
 
-    # 1. Get the heuristic baseline
-    baseline_basics = calculate_dynamic_mana_base(
-        spells, non_basic_lands, colors, forced_count
-    )
+    def take_one(cards, name):
+        result, taken = [], False
+        for c in cards:
+            if not taken and c["name"] == name:
+                taken = True
+                if c.get("count", 1) > 1:
+                    result.append({**c, "count": c.get("count", 1) - 1})
+            else:
+                result.append(c)
+        return result
 
-    base_counts = {c: 0 for c in colors}
-    for b in baseline_basics:
-        col = b["colors"][0]
-        if col in base_counts:
-            base_counts[col] += 1
+    def add_one(cards, card):
+        for i, c in enumerate(cards):
+            if c["name"] == card["name"]:
+                bumped = {**c, "count": c.get("count", 1) + 1}
+                return cards[:i] + [bumped] + cards[i + 1 :]
+        return cards + [{**card, "count": 1}]
 
-    # 2. Generate Neighborhood Permutations (+/- 2 lands per color)
-    tolerance = 2
-    ranges = []
-
-    # Only test permutations for colors we actually want to cast
-    active_colors = [c for c in colors if base_counts.get(c, 0) > 0]
-    if not active_colors:
-        return baseline_basics
-
-    for c in active_colors:
-        base = base_counts[c]
-        min_val = max(0, base - tolerance)
-        max_val = base + tolerance
-        ranges.append(range(min_val, max_val + 1))
-
-    valid_permutations = []
-    for combo in itertools.product(*ranges):
-        if sum(combo) == forced_count:
-            valid_permutations.append(dict(zip(active_colors, combo)))
-
-    if not valid_permutations:
-        return baseline_basics
-
-    # 3. Simulate all valid permutations
-    best_score = -9999
-    best_perm = valid_permutations[0]
-    base_deck = spells + non_basic_lands
-
-    for perm in valid_permutations:
-        temp_lands = []
-        for c, count in perm.items():
-            if count > 0:
-                temp_lands.extend(create_basic_lands(c, count))
-
-        test_deck = base_deck + temp_lands
-
-        # We only need 2000 iterations to accurately sort permutations
-        stats = simulate_deck(test_deck, iterations=2000)
-        if not stats:
-            continue
-
-        # Fitness Function: Maximize playing on curve, TRIPLE penalty for color screw
-        score = (
-            stats["cast_t2"]
-            + stats["cast_t3"]
-            + stats["cast_t4"]
-            + (stats["curve_out"] * 2.0)
-            - (stats["mulligans"] * 1.5)
-            - (stats["screw_t3"] * 1.5)
-            - (stats["color_screw_t3"] * 3.0)
-        )
-
-        if score > best_score:
-            best_score = score
-            best_perm = perm
-
-    # 4. Return the absolute best one
-    final_lands = []
-    for c, count in best_perm.items():
-        if count > 0:
-            final_lands.extend(create_basic_lands(c, count))
-
-    return final_lands
+    new_deck = add_one(take_one(deck, out_card["name"]), in_card)
+    new_sb = add_one(take_one(sb, in_card["name"]), out_card)
+    return new_deck, new_sb
 
 
 def optimize_deck(base_deck, base_sb, archetype_key, colors):
+    """Auto-Optimize: swap the deck's lowest-rated spell for the highest-rated
+    sideboard spell in its colors ("Power Up"), if that spell rates strictly
+    higher. Use known GIH win rates, falling back from archetype to All Decks.
+    No simulation chooses the swap; the result is simulated for display.
+    """
     total_cards = sum(c.get("count", 1) for c in base_deck)
     if total_cards != 40:
         return (
@@ -188,7 +157,6 @@ def optimize_deck(base_deck, base_sb, archetype_key, colors):
         )
 
     spells = [c for c in base_deck if "Land" not in c.get("types", [])]
-    lands = [c for c in base_deck if "Land" in c.get("types", [])]
     sb_spells = [
         c
         for c in base_sb
@@ -196,198 +164,30 @@ def optimize_deck(base_deck, base_sb, archetype_key, colors):
     ]
 
     def get_wr(c):
-        return float(
-            c.get("deck_colors", {}).get(archetype_key, {}).get("gihwr")
-            or c.get("deck_colors", {}).get("All Decks", {}).get("gihwr", 0.0)
-        )
+        ratings = c.get("deck_colors", {})
+        pair_wr = float(ratings.get(archetype_key, {}).get("gihwr") or 0)
+        return pair_wr or float(ratings.get("All Decks", {}).get("gihwr") or 0)
 
-    spells.sort(key=get_wr)
-    sb_spells.sort(key=get_wr, reverse=True)
-
-    worst_spell = spells[0] if spells else None
-    best_sb_spell = sb_spells[0] if sb_spells else None
-
-    highest_cmc_spell = (
-        max(spells, key=lambda c: get_functional_cmc(c)) if spells else None
-    )
-    cheap_sb_spells = [c for c in sb_spells if get_functional_cmc(c) <= 2]
-    best_cheap_sb = cheap_sb_spells[0] if cheap_sb_spells else None
-
-    basic_lands = [
-        c
-        for c in lands
-        if "Basic" in c.get("types", []) or c.get("name") in constants.BASIC_LANDS
-    ]
-    cuttable_land = basic_lands[0] if basic_lands else None
-    colorless_utility_lands = [
-        c
-        for c in lands
-        if not c.get("colors")
-        and not any(fn in c.get("name", "").lower() for fn in constants.FIXING_NAMES)
-    ]
-    worst_colorless_land = (
-        min(colorless_utility_lands, key=get_wr) if colorless_utility_lands else None
-    )
-
-    permutations = [("Base Deck", base_deck, base_sb)]
-
-    def swap_cards(deck, sb, out_card, in_card):
-        new_deck = []
-        new_sb = list(sb)
-        removed = False
-
-        for c in deck:
-            if not removed and c["name"] == out_card["name"]:
-                if c.get("count", 1) > 1:
-                    new_c = dict(c)
-                    new_c["count"] -= 1
-                    new_deck.append(new_c)
-                removed = True
-            else:
-                new_deck.append(c)
-
-        if removed and in_card:
-            added = False
-            for c in new_deck:
-                if c["name"] == in_card["name"]:
-                    new_c = dict(c)
-                    new_c["count"] += 1
-                    new_deck = [
-                        new_c if x["name"] == in_card["name"] else x for x in new_deck
-                    ]
-                    added = True
-                    break
-            if not added:
-                in_c = dict(in_card)
-                in_c["count"] = 1
-                new_deck.append(in_c)
-
-            sb_removed = False
-            final_sb = []
-            for c in new_sb:
-                if not sb_removed and c["name"] == in_card["name"]:
-                    if c.get("count", 1) > 1:
-                        new_c = dict(c)
-                        new_c["count"] -= 1
-                        final_sb.append(new_c)
-                    sb_removed = True
-                else:
-                    final_sb.append(c)
-            new_sb = final_sb
-
-            sb_added = False
-            for c in new_sb:
-                if c["name"] == out_card["name"]:
-                    new_c = dict(c)
-                    new_c["count"] += 1
-                    new_sb = [
-                        new_c if x["name"] == out_card["name"] else x for x in new_sb
-                    ]
-                    sb_added = True
-                    break
-            if not sb_added:
-                out_c = dict(out_card)
-                out_c["count"] = 1
-                new_sb.append(out_c)
-
-        return new_deck, new_sb
+    worst_spell = min((c for c in spells if get_wr(c) > 0), key=get_wr, default=None)
+    best_sb_spell = max(sb_spells, key=get_wr) if sb_spells else None
 
     if (
-        highest_cmc_spell
-        and best_cheap_sb
-        and highest_cmc_spell["name"] != best_cheap_sb["name"]
+        worst_spell
+        and best_sb_spell
+        and worst_spell["name"] != best_sb_spell["name"]
+        and get_wr(best_sb_spell) > get_wr(worst_spell)
     ):
-        d, s = swap_cards(base_deck, base_sb, highest_cmc_spell, best_cheap_sb)
-        permutations.append(
-            (
-                f"Curve Lower (-{highest_cmc_spell['name']}, +{best_cheap_sb['name']})",
-                d,
-                s,
-            )
-        )
+        final_deck, final_sb = _swap_one(base_deck, base_sb, worst_spell, best_sb_spell)
+        note = f"Optimized: Power Up (-{worst_spell['name']}, +{best_sb_spell['name']})"
+    elif worst_spell:
+        final_deck, final_sb = base_deck, base_sb
+        note = "Optimized: no castable sideboard spell rates higher than your weakest"
+    else:
+        final_deck, final_sb = base_deck, base_sb
+        note = "Optimized: no main-deck spell has a win rate to compare"
 
-    if worst_spell and best_sb_spell and worst_spell["name"] != best_sb_spell["name"]:
-        d, s = swap_cards(base_deck, base_sb, worst_spell, best_sb_spell)
-        permutations.append(
-            (f"Power Up (-{worst_spell['name']}, +{best_sb_spell['name']})", d, s)
-        )
-
-    if worst_spell and cuttable_land:
-        d, s = swap_cards(base_deck, base_sb, worst_spell, cuttable_land)
-        permutations.append((f"Play 18 Lands (-{worst_spell['name']})", d, s))
-
-    if cuttable_land and best_sb_spell:
-        d, s = swap_cards(base_deck, base_sb, cuttable_land, best_sb_spell)
-        permutations.append((f"Play 16 Lands (+{best_sb_spell['name']})", d, s))
-
-    if worst_colorless_land:
-        pip_counts = mana_color_demand(spells, colors)
-
-        best_basic_color = (
-            max(pip_counts, key=pip_counts.get)
-            if any(pip_counts.values())
-            else (
-                archetype_key[0]
-                if archetype_key and archetype_key != "All Decks"
-                else "W"
-            )
-        )
-        synth_basic = create_basic_lands(best_basic_color, 1)[0]
-        d, s = swap_cards(base_deck, base_sb, worst_colorless_land, synth_basic)
-        permutations.append(
-            (f"Fix Mana Base (-{worst_colorless_land['name']}, +Basic Land)", d, s)
-        )
-
-    basic_types = list(set(c["name"] for c in basic_lands))
-    if len(basic_types) >= 2:
-        for type_add in basic_types:
-            for type_sub in basic_types:
-                if type_add == type_sub:
-                    continue
-                card_sub = next((c for c in basic_lands if c["name"] == type_sub), None)
-                card_add = next((c for c in basic_lands if c["name"] == type_add), None)
-                if not card_add:
-                    color_map_inv = {
-                        "Plains": "W",
-                        "Island": "U",
-                        "Swamp": "B",
-                        "Mountain": "R",
-                        "Forest": "G",
-                        "Wastes": "C",
-                    }
-                    synth_color = color_map_inv.get(type_add, "W")
-                    card_add = create_basic_lands(synth_color, 1)[0]
-
-                if card_sub:
-                    d, s = swap_cards(base_deck, base_sb, card_sub, card_add)
-                    permutations.append(
-                        (f"Optimize Mana (+{type_add}, -{type_sub})", d, s)
-                    )
-
-    best_score = -9999
-    best_perm = permutations[0]
-
-    for desc, p_deck, p_sb in permutations:
-        stats = simulate_deck(p_deck, iterations=500)
-        if not stats:
-            continue
-        score = (
-            stats["cast_t2"]
-            + stats["cast_t3"]
-            + stats["cast_t4"]
-            + (stats["curve_out"] * 2)
-            - stats["mulligans"]
-            - (stats["screw_t3"] * 1.5)
-            - (stats["color_screw_t3"] * 2.0)
-            - (stats["flood_t5"] * 1.5)
-        )
-        if score > best_score:
-            best_score = score
-            best_perm = (desc, p_deck, p_sb)
-
-    final_deck, final_sb = best_perm[1], best_perm[2]
     final_stats = simulate_deck(final_deck, iterations=10000)
-    return final_deck, final_sb, final_stats, f"Optimized: {best_perm[0]}"
+    return final_deck, final_sb, final_stats, note
 
 
 def suggest_deck(
@@ -422,7 +222,7 @@ def suggest_deck(
         seen_signatures = set()
         simulated_cache = {}  # Cache to prevent random variance on identical decks
 
-        def process_variant(variant_name, deck, sb, colors, arch_key):
+        def process_variant(variant_name, deck, sb, colors, arch_key, splash=()):
             if not deck:
                 return
             spells = [c for c in deck if "Land" not in c.get("types", [])]
@@ -431,12 +231,7 @@ def suggest_deck(
                 return
 
             pips = mana_color_demand(spells, colors)
-
-            active_colors = sorted(
-                [c for c, count in pips.items() if count > 0],
-                key=lambda x: pips[x],
-                reverse=True,
-            )
+            active_colors = active_deck_colors(pips)
 
             # A deck's true color identity ignores incidental single pips from a
             # lone gold/hybrid card (e.g. one 5-color card adding a stray white
@@ -464,9 +259,7 @@ def suggest_deck(
                                 key=lambda x: constants.CARD_COLORS.index(x),
                             )
                         )
-                        true_variant_name = (
-                            "Tempo" if "Tempo" in variant_name else "Consistent"
-                        )
+                        true_variant_name = "Consistent"
                 else:
                     true_arch_key = "".join(
                         sorted(
@@ -491,32 +284,9 @@ def suggest_deck(
                 opt_stats, score, breakdown = simulated_cache[deck_sig]
             else:
                 opt_stats = simulate_deck(opt_deck, iterations=10000)
-                score, breakdown = calculate_holistic_score(
-                    opt_deck, active_colors, pool_size, metrics
+                score, breakdown = score_build(
+                    opt_deck, colors, pool_size, metrics, splash=splash
                 )
-
-                if opt_stats:
-                    mc_penalties = []
-                    if opt_stats["color_screw_t3"] > 10.0:
-                        pen = (opt_stats["color_screw_t3"] - 10.0) * 2.5
-                        score -= pen
-                        mc_penalties.append(f"Color Screw (-{pen:.1f})")
-                    if opt_stats["screw_t3"] > 22.0:
-                        pen = (opt_stats["screw_t3"] - 22.0) * 1.5
-                        score -= pen
-                        mc_penalties.append(f"Mana Screw (-{pen:.1f})")
-                    if opt_stats["flood_t5"] > 27.0:
-                        pen = (opt_stats["flood_t5"] - 27.0) * 1.5
-                        score -= pen
-                        mc_penalties.append(f"Flood Risk (-{pen:.1f})")
-
-                    score = max(0.0, score)
-                    if mc_penalties:
-                        breakdown = (
-                            f"{breakdown} | {', '.join(mc_penalties)}"
-                            if breakdown
-                            else ", ".join(mc_penalties)
-                        )
                 simulated_cache[deck_sig] = (opt_stats, score, breakdown)
 
             sig = tuple(
@@ -574,16 +344,8 @@ def suggest_deck(
                     get_sideboard(taken_cards, greedy_deck),
                     main_colors + [splash_color],
                     arch_key,
+                    splash=[splash_color],
                 )
-
-            tempo_deck = build_variant_curve(taken_cards, main_colors, metrics)
-            process_variant(
-                "Tempo",
-                tempo_deck,
-                get_sideboard(taken_cards, tempo_deck),
-                main_colors,
-                arch_key,
-            )
 
         if progress_callback:
             progress_callback({"status": "Analyzing Domain / Soup..."})
@@ -674,9 +436,7 @@ def suggest_deck(
             actual_best_safe = final_list[best_safe_idx]
 
             old_label = actual_best_safe[0]
-            new_label = old_label.replace("Consistent", "🛡️ Safe Core").replace(
-                "Tempo", "🛡️ Safe Tempo"
-            )
+            new_label = old_label.replace("Consistent", "🛡️ Safe Core")
             if "🛡️" not in new_label:
                 parts = new_label.split(" ", 1)
                 new_label = (
@@ -685,11 +445,9 @@ def suggest_deck(
                     else f"🛡️ Safe Core {new_label}"
                 )
 
-            actual_best_safe[1]["label_prefix"] = (
-                actual_best_safe[1]["label_prefix"]
-                .replace("Consistent", "Safe Core")
-                .replace("Tempo", "Safe Tempo")
-            )
+            actual_best_safe[1]["label_prefix"] = actual_best_safe[1][
+                "label_prefix"
+            ].replace("Consistent", "Safe Core")
             updated_safe = (new_label, actual_best_safe[1])
             final_list[best_safe_idx] = updated_safe
 
@@ -697,8 +455,6 @@ def suggest_deck(
                 gap = final_list[0][1]["rating"] - updated_safe[1]["rating"]
                 if gap <= SAFE_DECK_PROMOTE_TO_TOP_GAP:
                     final_list.insert(0, final_list.pop(best_safe_idx))
-                elif gap <= SAFE_DECK_PROMOTE_TO_SECOND_GAP and best_safe_idx > 1:
-                    final_list.insert(1, final_list.pop(best_safe_idx))
                 # Otherwise leave it in its natural position: still shown and
                 # labeled, but not masquerading as a top pick.
 
@@ -720,7 +476,9 @@ def build_variant_consistency(pool, colors, metrics, tier_data=None):
         for c in pool
         if is_castable(c, colors, strict=True) and "Land" not in c.get("types", [])
     ]
-    candidates.sort(key=lambda x: get_card_rating(x, colors, metrics), reverse=True)
+    candidates.sort(
+        key=lambda c: get_card_rating(c, colors, metrics, tier_data), reverse=True
+    )
     spells, non_basic_lands = (
         candidates[:23],
         select_useful_lands(pool, colors, metrics),
@@ -757,7 +515,7 @@ def build_variant_greedy(pool, colors, metrics, tier_data=None):
         off_color = off_color_requirements(card, colors)
         if not off_color or "Land" in card.get("types", []):
             continue
-        rating = get_card_rating(card, ["All Decks"], metrics)
+        rating = get_card_rating(card, ["All Decks"], metrics, tier_data)
         # A one-color splash must satisfy every remaining symbol. A hybrid
         # can supply either route; genuine {U}{R} gold has no one-color route.
         for splash_col in constants.CARD_COLORS:
@@ -786,7 +544,9 @@ def build_variant_greedy(pool, colors, metrics, tier_data=None):
         for c in pool
         if is_castable(c, colors, strict=True) and "Land" not in c.get("types", [])
     ]
-    main_spells.sort(key=lambda x: get_card_rating(x, colors, metrics), reverse=True)
+    main_spells.sort(
+        key=lambda c: get_card_rating(c, colors, metrics, tier_data), reverse=True
+    )
 
     # A splash is 2-3 cards depending on fixing, not a third color pillar.
     # Filling thin main colors with unlimited splash cards produced "splash"
@@ -831,7 +591,8 @@ def build_variant_curve(pool, colors, metrics, tier_data=None):
     ]
 
     def tempo_rating(card):
-        base, cmc = get_card_rating(card, colors, metrics), get_functional_cmc(card)
+        base = get_card_rating(card, colors, metrics, tier_data)
+        cmc = get_functional_cmc(card)
         if cmc <= 2:
             return base + 4.0
         if cmc >= 5:

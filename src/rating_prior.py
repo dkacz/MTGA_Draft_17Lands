@@ -26,7 +26,13 @@ WR shifted by the strength of the pair less the strength of the card's own
 colors. A card with a color outside the pair gets no value there, as on
 17Lands, which rarely has games of such a card in the pair's decks. Every filled value has the PREDICTED period, which
 the interface marks and the advisor uses without shrinking it again. Without a
-prior file for the set the dataset is left unchanged.
+prior file for the set no card gets a prediction, and when the dataset has the
+color pairs' game counts the missing color-pair values of cards with a 17Lands
+GIH WR are filled in the same way with PAIR_CONSTANTS.
+
+A prior file is named by prior_set_code of the set, so a cube that 17Lands
+calls "Cube - Powered" and the app "CUBE-POWERED" has one file,
+CUBE-POWERED_prior.json.
 """
 
 import json
@@ -53,6 +59,16 @@ MAX_PRIOR_BYTES = 16 * 1024 * 1024
 # A prior file that cannot be read, parsed or validated, or a failed download.
 # Network errors of requests derive from OSError.
 PRIOR_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
+
+# The constants with which the missing color-pair values are filled when the
+# set has no prior file: the values that build_prior copies into every prior
+# file from Tools/RatingPrior/learned_constants.json, which the packaged app
+# does not contain. A test keeps the two equal.
+PAIR_CONSTANTS = {
+    "color_weight": [[0, 0.0], [37208, 0.8188], [75089, 0.741], [116996, 0.712], [262885, 0.6636]],
+    "pair_games_prior": 1000.0,
+    "pair_persistence": 0.49,
+}
 
 # An Arena draft has three packs of 14 cards, so a drafter makes 42 picks.
 # 17Lands gives no number of drafts, so the drafts in a dataset are its picks
@@ -216,8 +232,16 @@ def validate_prior(prior):
     return prior
 
 
+def prior_set_code(set_code):
+    """The set code that names the set's prior file: the code in capitals,
+    for a cube also without spaces ("Cube - Powered" -> "CUBE-POWERED")."""
+    code = str(set_code or "").strip().upper()
+    return code.replace(" ", "") if "CUBE" in code else code
+
+
 def load_prior(set_code, folder=None):
     """The prior file for the set as a dict, or None when there is none."""
+    set_code = prior_set_code(set_code)
     if not set_code:
         return None
     path = os.path.join(
@@ -242,6 +266,7 @@ def fetch_prior(set_code, folder=None):
     sees a partial file. A set without a published prior (HTTP 404), a failed
     download and an unusable file leave the local file as it was.
     """
+    set_code = prior_set_code(set_code)
     if not set_code:
         return False
     folder = folder or constants.RATING_PRIOR_FOLDER
@@ -448,14 +473,24 @@ def _dataset_pairs(cards):
     return sorted(pairs)
 
 
-def _set_code(data):
+def _set_code(data, set_code=None):
+    """The prior set code of the dataset: the given code, else the one in its
+    meta, else the set of most of its cards. A dataset in which no set has at
+    least half of the cards, such as a cube, gets none, so that it never
+    reads the prior file of a set that only lent it cards."""
+    code = set_code or (data.get("meta") or {}).get("set_code")
+    if code:
+        return prior_set_code(code)
     sets = Counter(
         str(card.get("set") or "").upper()
         for card in (data.get("card_ratings") or {}).values()
         if isinstance(card, dict)
     )
     sets.pop("", None)
-    return sets.most_common(1)[0][0] if sets else ""
+    if not sets:
+        return ""
+    code, count = sets.most_common(1)[0]
+    return code if 2 * count >= sum(sets.values()) else ""
 
 
 def _fill(stats, value):
@@ -463,16 +498,15 @@ def _fill(stats, value):
     stats["period"] = constants.PREDICTED_PERIOD
 
 
-def apply_rating_prior(data, folder=None):
+def apply_rating_prior(data, folder=None, set_code=None):
     """Fill the dataset's missing GIH WRs in place from the set's prior file.
 
+    set_code names the prior file and defaults to _set_code of the dataset.
     Returns {"predicted": cards given an overall GIH WR, "pairs": color-pair
     values filled, "model": "trees" or "linear"}, or None when the set has no
-    usable prior file.
+    usable prior file, in which case only color-pair values are filled.
     """
-    prior = load_prior(_set_code(data), folder)
-    if not prior:
-        return None
+    prior = load_prior(_set_code(data, set_code), folder)
     by_name = defaultdict(list)
     for card in (data.get("card_ratings") or {}).values():
         if isinstance(card, dict) and card.get(constants.DATA_FIELD_NAME):
@@ -481,8 +515,15 @@ def apply_rating_prior(data, folder=None):
             )
             by_name[card[constants.DATA_FIELD_NAME]].append(card)
     first = {name: entries[0] for name, entries in by_name.items()}
-
     games = float((data.get("meta") or {}).get("game_count") or 0)
+    if not prior:
+        # Without the pairs' game counts no pair has a strength, and a dataset
+        # without a prior keeps its pairs as 17Lands published them.
+        if _color_strength(data, PAIR_CONSTANTS):
+            filled = _fill_pairs(data, PAIR_CONSTANTS, by_name, games)
+            logger.info("No rating prior: filled %d color-pair values", filled)
+        return None
+
     inputs, has_counts = card_inputs(data, prior, first)
     models = _snapshot_models(prior) if has_counts and games > 0 else []
 
@@ -499,9 +540,26 @@ def apply_rating_prior(data, folder=None):
             first[name][constants.DATA_FIELD_DECK_COLORS]["All Decks"]
         )
 
-    strength = _color_strength(data, prior)
-    color_weight = value_at(prior["color_weight"], games)
-    pairs = _dataset_pairs(first)
+    counts["pairs"] = _fill_pairs(data, prior, by_name, games)
+    logger.info(
+        "Rating prior %s (%s model): predicted GIH WR for %d cards and %d color-pair values",
+        prior.get("set"),
+        counts["model"],
+        counts["predicted"],
+        counts["pairs"],
+    )
+    return counts
+
+
+def _fill_pairs(data, model, by_name, games):
+    """Fill each card's missing GIH WR in the dataset's color pairs from its
+    overall GIH WR, with the pair constants of `model`, and return the number
+    of cards' pair values filled. Only a card whose colors all lie within the
+    pair, or a colorless card, gets a value in it."""
+    strength = _color_strength(data, model)
+    color_weight = value_at(model["color_weight"], games)
+    pairs = _dataset_pairs({name: entries[0] for name, entries in by_name.items()})
+    filled = 0
     for entries in by_name.values():
         colors = _card_colors(entries[0])
         for card in entries:
@@ -523,12 +581,5 @@ def apply_rating_prior(data, folder=None):
                     strength[pair] - strength.get(colors, 0.0) if pair in strength else 0.0
                 )
                 _fill(stats, overall + shift)
-                counts["pairs"] += card is entries[0]
-    logger.info(
-        "Rating prior %s (%s model): predicted GIH WR for %d cards and %d color-pair values",
-        prior.get("set"),
-        counts["model"],
-        counts["predicted"],
-        counts["pairs"],
-    )
-    return counts
+                filled += card is entries[0]
+    return filled

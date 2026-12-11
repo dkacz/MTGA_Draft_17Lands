@@ -4,6 +4,12 @@
 
 [Download this fork's releases](https://github.com/dkacz/MTGA_Draft_17Lands/releases/latest).
 
+Version 4.37 merges upstream releases 4.32 through 4.35 while keeping this
+fork's pick advisor. Cube sets now download and load their own prior file
+(such as `CUBE-POWERED_prior.json`), missing in-color pair GIH WR values are
+predicted even when a set has no prior file, and time-period downloads show a
+dash in the Datasets Start column.
+
 Version 4.36 downloads the prior file of a set from this fork's rating-priors
 release whenever the app syncs or downloads a new dataset of the set, so the
 predicted GIH WR no longer requires copying the file into the RatingPriors
@@ -73,7 +79,7 @@ The original project's documentation follows below.
 
 Magic: The Gathering Arena draft tool that utilizes 17Lands data.
 
-**Version 4.31:** The daily dataset pipeline follows 17Lands' host change and refreshes its API cache daily, and the deck score tooling gains a pre-registered test of three advisor pick rules on game results. See the [release notes](release_notes.txt) for details.
+**Version 4.35.** Auto-Optimize Deck can make one sideboard swap in a 40-card deck. It uses the deck’s main colors to compare games-in-hand win rates, then simulates the resulting deck over 10,000 games. The replay report also tracks where each advisor ranked the drafter’s pick and how often it missed the top choice. See the [release notes](release_notes.txt).
 
 **This application will automatically support new sets as soon as the sets are released on Arena _and_ the data is available on the [17Lands card ratings](https://www.17lands.com/card_ratings) page.**
 
@@ -150,9 +156,9 @@ macOS actively quarantines unsigned apps downloaded from the internet. To run th
 ## Marquee Features
 
 - **Draft Advisor:** Ranks cards using observed card quality, sample-aware archetype data, color access, and the curve and roles of playable main-deck candidates. `VALUE` is a heuristic index. Wheel estimates are separate hints. Look for the ⭐ symbol for strong observed quality with a sufficient sample and color fit. You can turn it off under `File -> Preferences...`.
-- **AI Monte Carlo Auto-Optimizer:** Click the "Auto-Optimize Deck" button to unleash a background simulation engine that mathematically tests different deck permutations (16 lands vs 17 lands, swapping out clunky 5-drops for efficient 2-drops) across 10,000 simulated games to find the perfect 40-card configuration.
-- **Sealed Studio:** A fully interactive drag-and-drop workspace specifically tailored for Sealed deckbuilding. Features an AI Shell Generator that automatically builds the top 3 mathematically optimal deck variants for your specific pool (e.g., Best 2-Color, Greedy Splash, Aggro). Saved sessions are isolated by Arena entry, restored decks respect the current pool, and clipboard imports keep sideboard cards out of the main deck.
-- **Mana Base Tools:** Auto Lands counts every card copy when filling a 40-card deck and allocating colors. Hybrid costs use a color the deck can pay rather than requiring both halves; generic and Phyrexian alternatives do not force an extra color. The advisor, splash checks and deck labels share these payment rules. Mana simulation uses the colors a source actually produces, one land drop per turn, and a shared mana budget for deploying ramp cards; its separate payment model and limitations are described in [Hybrid Mana](docs/hybrid-mana.md).
+- **Auto-Optimize Deck** compares the lowest-rated spell in your 40-card deck with the highest-rated sideboard spell that fits its spell colors. It uses games-in-hand win rate for the two colors with the most mana symbols, counts every spell copy, and falls back to All Decks for cards missing a pair rating. A swap requires two known ratings and a strict improvement. Use Auto Lands to adjust your mana base.
+- **Sealed Studio:** A fully interactive drag-and-drop workspace specifically tailored for Sealed deckbuilding. Features an AI Shell Generator that automatically builds the top 3 mathematically optimal deck variants for your specific pool (e.g., Safe 2-Color, Greedy Splash, Aggro Curve). Saved sessions are isolated by Arena entry, restored decks respect the current pool, and clipboard imports keep sideboard cards out of the main deck.
+- **Mana Base Tools:** Auto Lands uses the pip-based mana allocation rule to fill the land slots of a 40-card deck, counting every card copy. Nonbasic lands trimmed to make room move to the sideboard. It no longer searches simulated land permutations. Hybrid costs use a color the deck can pay rather than requiring both halves; generic and Phyrexian alternatives do not force an extra color. The advisor, splash checks and deck labels share these payment rules. Mana simulation uses the colors a source actually produces, one land drop per turn, and a shared mana budget for deploying ramp cards; its separate payment model and limitations are described in [Hybrid Mana](docs/hybrid-mana.md).
 - **Automated Cloud Datasets:** The Cloud ETL Pipeline compiles and distributes the latest 17Lands telemetry every day, using [MTGpile's Arena schedule](https://mtgpile.com/api/v1/events/arena/all.json), compiled from Wizards of the Coast's published schedules, to select active supported sets and formats. When you open the app, it syncs the data for active Arena events in the background. View the [live dataset calendar](https://unrealities.github.io/MTGA_Draft_17Lands/calendar.html), including the source update date, or read the [ETL documentation](docs/05-server-etl-pipeline.md).
 - **Event-Matched Statistics:** Startup and live scanning select statistics for the detected set and event format, including Pick-Two Traditional/Quick Draft and Traditional Sealed. A matching dataset you previously selected is retained; otherwise All users is preferred, followed by an available group for the same event. Resolved card IDs cache metadata only, so switching datasets cannot carry over old win rates. If no dataset matches the event, prior statistics are cleared; download the missing event from Datasets or select a dataset manually.
 - **Zero-Day Card Recognition:** Missing card metadata is resolved from your local MTG Arena SQLite database, with Scryfall as a fallback, in a background worker. The draft window stays responsive, and failed lookups retry automatically instead of permanently hiding cards.
@@ -173,9 +179,9 @@ The application is structured into a collapsible Live Dashboard and several func
 - **Sidebar:** Contains visual "Open Lane" Signal detection, your current Mana Curve, and your Pool Balance (Creatures/Spells/Lands). You can click on the headers of these panels to collapse them.
 
 ### Application Tabs
-- **Datasets:** Manage, download, and update 17Lands card data locally. Provides detailed download summaries, including exactly how many MTGA cards were successfully matched with 17Lands telemetry data. Choose a **Time Period** (All Time, Latest Event, Last Week, etc.) to match 17Lands. Right-click an unwanted dataset and choose **Delete Dataset** to remove it and prevent automatic downloads from bringing it back. **Clear Inactive Datasets** removes all downloaded datasets except the active one and prevents them from returning on restart. Switch to another active dataset first if needed. **Restore Deleted Datasets** allows those datasets to sync again; manual downloads remain available. **Reset Dataset Cache** (formerly Clear Set History) deletes cached data and downloads fresh copies on restart while preserving deletion and cleanup exclusions.
+- **Datasets:** Manage, download, and update 17Lands card data locally. Type part of a set name in **SET** to filter the scrolling list, then select the set or press Enter to commit a unique match. Active sets appear first. Unknown or ambiguous text returns to the last valid selection. Provides detailed download summaries, including exactly how many MTGA cards were successfully matched with 17Lands telemetry data. Choose a **Time Period** (All Time, Latest Event, Last Week, etc.) to match 17Lands. Right-click an unwanted dataset and choose **Delete Dataset** to remove it and prevent automatic downloads from bringing it back. **Clear Inactive Datasets** removes all downloaded datasets except the active one and prevents them from returning on restart. Switch to another active dataset first if needed. **Restore Deleted Datasets** allows those datasets to sync again; manual downloads remain available. **Reset Dataset Cache** (formerly Clear Set History) deletes cached data and downloads fresh copies on restart while preserving deletion and cleanup exclusions.
 - **Card Pool:** View the cards you have drafted. Features a **"Switch to Visual View"** button to stack your cards into mana curve columns exactly like MTG Arena does.
-- **Deck Builder:** A fully interactive deck construction environment combining Auto-Generation and manual Custom building. Features a 1-click **Auto-Lands** button, a sleek basics toolbar, and live deck size validation.
+- **Deck Builder:** A fully interactive deck construction environment combining Auto-Generation and manual Custom building. Suggested builds use overall card ratings and score splashes by the number of splash spell copies. The custom builder includes **Auto Lands**, a basics toolbar, and live deck size validation.
 - **Comparisons:** Search and add multiple cards to directly compare their stats side-by-side.
 - **Tier Lists:** Import and manage custom tier lists from the 17Lands API.
 
@@ -277,8 +283,20 @@ For developers looking to contribute, fork, or understand the architecture of th
 
 The deck score's weights are fit to 17Lands game results with the scripts in
 [`Tools/DeckScoreFit`](Tools/DeckScoreFit/README.md), which also test the
-advisor's pick rules against those results
+advisor's six pick rules against those results
 ([protocol and results](experiments/2026-11-03-rule-targets/RESULTS.md)).
+The [card-rating experiment](experiments/2026-11-03-rating-parts/RESULTS.md)
+compares held-out deck predictions, and the
+[pair-parts experiment](experiments/2026-11-08-pair-parts/RESULTS.md)
+separates pair strength from card fit. The [AdvisorReplay tools](Tools/AdvisorReplay/README.md)
+measure lane accuracy, preserve pick order when reconstructing pools, and can
+replay drafts on ratings rebuilt without those drafts' games. An optional
+simulation lets each advisor pick its own cards and grades both resulting decks
+with the same deck scorer.
+See the [lane-accuracy results](experiments/2026-11-15-lane-accuracy/RESULTS.md)
+and [joint-removal replay](experiments/2026-11-15-joint-removals/RESULTS.md)
+for evidence and limitations. These observational results do not establish the
+effect of changing an app user's picks.
 
 ### Environment Setup
 
@@ -295,6 +313,8 @@ This project uses `pytest` with `pytest-cov` for unit testing.
 
 ```bash
 poetry run pytest tests/
+poetry run pytest Tools/AdvisorReplay/tests
+poetry run pytest Tools/DeckScoreFit/tests
 ```
 
 To run tests with coverage reporting:
@@ -314,13 +334,15 @@ Before releasing, run **Build & Publish Release** on the release branch with
 **publish disabled** (the default). This runs all nine Python combinations,
 JavaScript tests, dependency audits, and builds and smoke-tests the three platform
 packages without publishing. The same checks gate automatic publication after
-merging to `main` or `master`.
+merging to `main` or `master`. If GitHub-hosted macOS runners are unavailable,
+use the workflow's `local_macos` option with a registered macOS ARM64 runner
+labeled `mtga-release` and preinstalled Python 3.12, 3.13 and 3.14 in the runner
+tool cache. To recover publication after merge, dispatch the workflow on the
+merged branch with both `local_macos` and `publish` enabled.
 
 ### Automated Releases & Version Management
 
-This project uses a fully automated CI/CD pipeline via GitHub Actions. Creating a new public release is entirely frictionless.
-
-The pipeline triggers **automatically whenever code is merged into the `master` or `main` branch.** It reads the version number from `src/constants.py` and `pyproject.toml`, generates the git tag, builds the macOS/Linux/Windows executables, and publishes them to the Releases page.
+GitHub Actions runs the release workflow on pushes to `main` or `master`. It derives the tag from `APPLICATION_VERSION` in `src/constants.py`, uses the top entry in `release_notes.txt` for the release body, and publishes the macOS, Linux, and Windows packages with their SHA-256 hashes.
 
 **The Workflow:**
 
